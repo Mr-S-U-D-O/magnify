@@ -46,6 +46,10 @@ const GLOBAL_BLOCKLIST: Record<string, string> = {
   "porch.com": "Trades lead marketplace",
   "finduslocal.com": "Directory aggregator",
   "infobel.com": "Directory aggregator",
+  "bebee.com": "Job/networking platform",
+  "google.com": "Search engine",
+  "google.co.za": "Search engine",
+  "bing.com": "Search engine",
 };
 
 const ZA_BLOCKLIST: Record<string, string> = {
@@ -84,6 +88,7 @@ const ZA_BLOCKLIST: Record<string, string> = {
   "getquotes.co.za": "SA lead marketplace",
   "trustedpros.co.za": "SA trades directory",
   "service.co.za": "SA lead marketplace",
+  "rentuncle.co.za": "SA rental classifieds",
 };
 
 const US_BLOCKLIST: Record<string, string> = {

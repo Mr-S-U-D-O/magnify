@@ -1,6 +1,7 @@
+import type { ModuleResult } from "../types/audit.js";
 import { BrightDataSerpProvider } from "./brightdata.js";
 import { SerperSerpProvider } from "./serper.js";
-import type { SerpProvider } from "./types.js";
+import type { SerpProvider, SerpSearchParams, SerpSearchResponse } from "./types.js";
 
 export type SerpProviderMode = "auto" | "brightdata" | "serper" | "none";
 
@@ -8,6 +9,34 @@ export interface ProviderResolution {
   provider: SerpProvider | null;
   fallbackProvider?: SerpProvider | null;
   reason?: string;
+}
+
+/**
+ * Wraps a primary SERP provider and an optional fallback provider behind the
+ * single `SerpProvider` interface so every consumer (organic SERP, Brand SERP,
+ * index coverage) gets automatic fallback on error/timeout/block.
+ */
+export class ResilientSerpProvider implements SerpProvider {
+  readonly name: string;
+
+  constructor(
+    private readonly primary: SerpProvider,
+    private readonly fallback?: SerpProvider | null,
+  ) {
+    this.name = fallback ? `${primary.name}+${fallback.name}` : primary.name;
+  }
+
+  async search(input: SerpSearchParams): Promise<ModuleResult<SerpSearchResponse>> {
+    const primaryRes = await this.primary.search(input);
+    if (primaryRes.status === "ok" || !this.fallback) {
+      return primaryRes;
+    }
+    if (input.engine === "bing" && this.fallback.name === "serper") {
+      return primaryRes;
+    }
+    const fallbackRes = await this.fallback.search(input);
+    return fallbackRes.status === "ok" ? fallbackRes : primaryRes;
+  }
 }
 
 /**
@@ -37,11 +66,13 @@ export function createSerpProvider(): ProviderResolution {
       : { provider: null, reason: "SERP_PROVIDER=serper but SERPER_API_KEY unset" };
   }
 
-  // Auto mode: Bright Data primary, Serper fallback
+  // Auto mode: Bright Data primary, Serper fallback wrapped in ResilientSerpProvider
   if (hasBrightData) {
+    const primary = new BrightDataSerpProvider();
+    const fallbackProvider = hasSerper ? new SerperSerpProvider() : null;
     return {
-      provider: new BrightDataSerpProvider(),
-      fallbackProvider: hasSerper ? new SerperSerpProvider() : null,
+      provider: fallbackProvider ? new ResilientSerpProvider(primary, fallbackProvider) : primary,
+      fallbackProvider,
     };
   }
   if (hasSerper) {

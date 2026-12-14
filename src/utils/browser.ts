@@ -5,20 +5,87 @@ const REALISTIC_USER_AGENT =
 
 let browserPromise: Promise<Browser> | null = null;
 let shutdownHooksRegistered = false;
+let activeContexts = 0;
+let idleTimeoutMs = 60_000;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function scheduleIdleClose(): void {
+  clearIdleTimer();
+  if (activeContexts > 0 || !browserPromise || idleTimeoutMs <= 0) return;
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    if (activeContexts === 0) {
+      void closeBrowser();
+    }
+  }, idleTimeoutMs);
+  if (typeof idleTimer.unref === "function") {
+    idleTimer.unref();
+  }
+}
+
+export function getActiveBrowserContextCount(): number {
+  return activeContexts;
+}
+
+export function isBrowserLaunched(): boolean {
+  return browserPromise !== null;
+}
+
+export function setBrowserIdleTimeoutMs(ms: number): void {
+  idleTimeoutMs = Math.max(0, ms);
+  if (activeContexts === 0 && browserPromise) {
+    scheduleIdleClose();
+  }
+}
 
 async function getSharedBrowser(): Promise<Browser> {
-  if (!browserPromise) {
-    browserPromise = chromium.launch({
+  if (browserPromise) {
+    try {
+      const existing = await browserPromise;
+      if (existing.isConnected()) {
+        return existing;
+      }
+    } catch {
+      // Previous launch failed — reset and relaunch
+    }
+    browserPromise = null;
+  }
+
+  const launching = chromium
+    .launch({
       headless: true,
       args: [
         "--disable-blink-features=AutomationControlled",
         "--no-sandbox",
         "--disable-dev-shm-usage",
       ],
+    })
+    .then((browser) => {
+      browser.on("disconnected", () => {
+        if (browserPromise === launching) {
+          browserPromise = null;
+        }
+        clearIdleTimer();
+      });
+      return browser;
+    })
+    .catch((err) => {
+      if (browserPromise === launching) {
+        browserPromise = null;
+      }
+      throw err;
     });
-  }
+
+  browserPromise = launching;
   registerShutdownHooks();
-  return browserPromise;
+  return launching;
 }
 
 function registerShutdownHooks(): void {
@@ -39,25 +106,32 @@ function registerShutdownHooks(): void {
 export async function withIsolatedBrowserContext<T>(
   fn: (context: BrowserContext) => Promise<T>,
 ): Promise<T> {
-  const browser = await getSharedBrowser();
-  const context = await browser.newContext({
-    userAgent: REALISTIC_USER_AGENT,
-    viewport: { width: 1366, height: 768 },
-    locale: "en-US",
-    ignoreHTTPSErrors: false,
-  });
-
-  // Mask basic automation flag without bypassing CAPTCHAs
-  await context.addInitScript(() => {
-    Object.defineProperty(navigator, "webdriver", {
-      get: () => undefined,
-    });
-  });
-
+  clearIdleTimer();
+  activeContexts += 1;
   try {
-    return await fn(context);
+    const browser = await getSharedBrowser();
+    const context = await browser.newContext({
+      userAgent: REALISTIC_USER_AGENT,
+      viewport: { width: 1366, height: 768 },
+      locale: "en-US",
+      ignoreHTTPSErrors: false,
+    });
+
+    // Mask basic automation flag without bypassing CAPTCHAs
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, "webdriver", {
+        get: () => undefined,
+      });
+    });
+
+    try {
+      return await fn(context);
+    } finally {
+      await context.close().catch(() => {});
+    }
   } finally {
-    await context.close().catch(() => {});
+    activeContexts = Math.max(0, activeContexts - 1);
+    scheduleIdleClose();
   }
 }
 
@@ -65,6 +139,7 @@ export async function withIsolatedBrowserContext<T>(
  * Gracefully closes the shared Playwright browser instance.
  */
 export async function closeBrowser(): Promise<void> {
+  clearIdleTimer();
   if (!browserPromise) return;
   const pending = browserPromise;
   browserPromise = null;

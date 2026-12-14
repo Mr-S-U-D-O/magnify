@@ -92,34 +92,37 @@ const TRUST_KEYWORDS = new Set([
   "gallery",
 ]);
 
-const LOCATION_HINTS = new Set([
-  "area",
-  "areas",
-  "location",
-  "locations",
-  "suburb",
-  "suburbs",
-  "johannesburg",
-  "roodepoort",
-  "sandton",
-  "randburg",
-  "pretoria",
-  "centurion",
-  "midrand",
-  "fourways",
-  "bryanston",
-  "cape",
-  "durban",
-  "gauteng",
-  "krugersdorp",
-  "bedfordview",
-  "benoni",
-  "boksburg",
-  "kempton",
-  "germiston",
-  "alberton",
-  "soweto",
-]);
+const REGIONAL_LOCATION_HINTS: Record<string, string[]> = {
+  za: [
+    "johannesburg", "roodepoort", "sandton", "randburg", "pretoria", "centurion",
+    "midrand", "fourways", "bryanston", "cape", "durban", "gauteng", "krugersdorp",
+    "bedfordview", "benoni", "boksburg", "kempton", "germiston", "alberton", "soweto",
+  ],
+  uk: [
+    "london", "manchester", "birmingham", "leeds", "glasgow", "liverpool",
+    "bristol", "edinburgh", "sheffield", "cardiff", "surrey", "kent", "essex",
+  ],
+  us: [
+    "austin", "dallas", "houston", "miami", "chicago", "phoenix", "seattle",
+    "denver", "atlanta", "boston", "brooklyn", "manhattan", "california", "texas",
+  ],
+  au: [
+    "sydney", "melbourne", "brisbane", "perth", "adelaide", "canberra", "goldcoast",
+  ],
+};
+
+function getLocationHintsForCountry(country?: string): Set<string> {
+  const base = new Set(["area", "areas", "location", "locations", "suburb", "suburbs", "city", "near"]);
+  const code = country?.trim().toLowerCase();
+  if (code && REGIONAL_LOCATION_HINTS[code]) {
+    for (const h of REGIONAL_LOCATION_HINTS[code]) base.add(h);
+  } else {
+    for (const list of Object.values(REGIONAL_LOCATION_HINTS)) {
+      for (const h of list) base.add(h);
+    }
+  }
+  return base;
+}
 
 const SERVICE_HINTS = new Set([
   "repair",
@@ -206,11 +209,11 @@ export function tokenizeText(raw: string): string[] {
   return Array.from(new Set(tokens));
 }
 
-function classifyTopic(tokens: string[], pathStr: string): PageGapCategory {
+function classifyTopic(tokens: string[], pathStr: string, locationHints: Set<string>): PageGapCategory {
   if (tokens.some((t) => TRUST_KEYWORDS.has(t))) return "trust_conversion";
   if (
-    tokens.some((t) => LOCATION_HINTS.has(t)) ||
-    /\/(areas|locations|suburbs)\//i.test(pathStr)
+    tokens.some((t) => locationHints.has(t)) ||
+    /\/(areas|locations|suburbs|cities)\//i.test(pathStr)
   ) {
     return "location";
   }
@@ -290,7 +293,9 @@ const CATEGORY_RANK: Record<PageGapCategory, number> = {
 export function computePageGapDiff(
   prospectReport: Stage1AuditReport,
   competitors: CompetitorBenchmarkBundle[],
+  options: { country?: string } = {},
 ): PageGapDiffResult {
+  const locationHints = getLocationHintsForCountry(options.country);
   const prospectBr = prospectReport.modules.browserRecon;
   const prospectSm = prospectReport.modules.sitemapAiReadiness;
 
@@ -383,7 +388,7 @@ export function computePageGapDiff(
       if (isCoveredByProspect(tokens)) continue;
 
       const label = buildCleanTopicLabel(entry.navLabel, entry.path, tokens);
-      const category = classifyTopic(tokens, entry.path);
+      const category = classifyTopic(tokens, entry.path, locationHints);
 
       // Cluster against existing gaps across competitors (tightened threshold)
       const existing = clusters.find((c) => shouldClusterTopics(tokens, c.tokens));

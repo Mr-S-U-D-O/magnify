@@ -9,6 +9,44 @@ import { fetchWithTimeout, makeModuleResult, runWithCacheAndIsolation } from "..
 const SOURCE = "mdnObservatory";
 const TIMEOUT_MS = 15_000;
 
+export function deriveMissingSecurityHeaders(headers: Record<string, string>): string[] {
+  const normalized: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    normalized[k.toLowerCase()] = v;
+  }
+
+  const missing: string[] = [];
+  const csp = normalized["content-security-policy"] ?? "";
+  if (!csp) missing.push("content-security-policy");
+  if (!normalized["strict-transport-security"]) missing.push("strict-transport-security");
+  if ((normalized["x-content-type-options"] ?? "").toLowerCase() !== "nosniff") {
+    missing.push("x-content-type-options");
+  }
+  const hasFrameAncestors = /frame-ancestors\b/i.test(csp);
+  if (!normalized["x-frame-options"] && !hasFrameAncestors) {
+    missing.push("x-frame-options");
+  }
+  if (!normalized["referrer-policy"]) missing.push("referrer-policy");
+  return missing;
+}
+
+async function fetchTargetHeadersFallback(targetUrl: string): Promise<string[]> {
+  try {
+    const res = await fetchWithTimeout(
+      targetUrl,
+      { method: "HEAD", redirect: "follow" },
+      6_000,
+    );
+    const headersObj: Record<string, string> = {};
+    res.headers.forEach((value, key) => {
+      headersObj[key.toLowerCase()] = value;
+    });
+    return deriveMissingSecurityHeaders(headersObj);
+  } catch {
+    return [];
+  }
+}
+
 interface MdnScanResponse {
   grade?: string | null;
   score?: number | null;
@@ -62,6 +100,10 @@ export async function runMdnObservatory(
         });
       }
 
+      const testsFailed = json.tests_failed ?? 0;
+      const failedHeaders =
+        testsFailed > 0 ? await fetchTargetHeadersFallback(target.normalizedUrl) : [];
+
       return makeModuleResult<MdnObservatoryData>(
         SOURCE,
         "ok",
@@ -69,9 +111,9 @@ export async function runMdnObservatory(
           grade: json.grade,
           score: typeof json.score === "number" ? json.score : 0,
           testsPassed: json.tests_passed ?? 0,
-          testsFailed: json.tests_failed ?? 0,
+          testsFailed,
           testsQuantity: json.tests_quantity ?? 0,
-          failedHeaders: [],
+          failedHeaders,
         },
         startedAtMs,
         { httpStatus: 200 },

@@ -4,6 +4,7 @@ import path from "node:path";
 import type { CompetitorMatrixRow } from "./orchestrator/competitor-benchmark.js";
 import { runFullAudit, runStage4SynthesisAndPdf, type FullAuditReport } from "./orchestrator/full-audit.js";
 import { runStage1Recon } from "./orchestrator/stage1.js";
+import type { BusinessScope } from "./serp/types.js";
 import type { ModuleResult, Stage1AuditReport } from "./types/audit.js";
 
 interface CliArgs {
@@ -11,11 +12,15 @@ interface CliArgs {
   keyword?: string;
   city?: string;
   country: string;
+  scope: BusinessScope;
   competitors?: string[];
   fullCompetitorPsi: boolean;
   stage1Only: boolean;
   noCache: boolean;
+  skipVisuals: boolean;
+  leanSerp: boolean;
   noPdf: boolean;
+  pdfMode: "both" | "brief" | "dossier" | "none";
   noAi: boolean;
   pdfOut?: string;
   fromJson?: string;
@@ -29,10 +34,14 @@ function stripQuotes(val: string): string {
 function parseCliArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
     country: "za",
+    scope: "auto",
     fullCompetitorPsi: false,
     stage1Only: false,
     noCache: false,
+    skipVisuals: false,
+    leanSerp: false,
     noPdf: false,
+    pdfMode: "both",
     noAi: false,
   };
 
@@ -51,8 +60,20 @@ function parseCliArgs(argv: string[]): CliArgs {
     const token = argv[i]!;
     if (token === "--no-cache") {
       args.noCache = true;
+    } else if (token === "--skip-visuals") {
+      args.skipVisuals = true;
+    } else if (token === "--lean-serp") {
+      args.leanSerp = true;
     } else if (token === "--no-pdf") {
       args.noPdf = true;
+      args.pdfMode = "none";
+    } else if (token.startsWith("--pdf-mode")) {
+      const [v, nextI] = readVal("--pdf-mode", i);
+      if (v === "both" || v === "brief" || v === "dossier" || v === "none") {
+        args.pdfMode = v;
+        if (v === "none") args.noPdf = true;
+      }
+      i = nextI;
     } else if (token === "--no-ai") {
       args.noAi = true;
     } else if (token === "--stage1-only") {
@@ -74,6 +95,12 @@ function parseCliArgs(argv: string[]): CliArgs {
     } else if (token.startsWith("--country")) {
       const [v, nextI] = readVal("--country", i);
       if (v !== undefined) args.country = v;
+      i = nextI;
+    } else if (token.startsWith("--scope")) {
+      const [v, nextI] = readVal("--scope", i);
+      if (v === "local" || v === "national_ecommerce" || v === "auto") {
+        args.scope = v;
+      }
       i = nextI;
     } else if (token.startsWith("--competitors")) {
       const [v, nextI] = readVal("--competitors", i);
@@ -176,7 +203,7 @@ function printCompetitorMatrix(rows: CompetitorMatrixRow[]): void {
 
 function printFullSummary(report: FullAuditReport, outPath: string): void {
   console.log("\n============================================================");
-  console.log(`AuditForge Full Audit — ${report.stage1.target.registrableDomain}`);
+  console.log(`Magnify Full Audit — ${report.stage1.target.registrableDomain}`);
   console.log(`Target URL: ${report.stage1.target.normalizedUrl}`);
   console.log(`Total Time: ${(report.totalDurationMs / 1000).toFixed(2)}s`);
   console.log("============================================================\n");
@@ -186,7 +213,7 @@ function printFullSummary(report: FullAuditReport, outPath: string): void {
   const q = report.stage2.query;
   const ranks = report.stage2.selection.prospectRanks;
   console.log(
-    `\nTarget Query: "${q.query}" (source=${q.source}, confidence=${q.confidence}, country=${q.country})`,
+    `\nTarget Scope: ${q.businessScope} | Queries Used: ${JSON.stringify(q.queriesUsed)} (source=${q.source}, confidence=${q.confidence}, country=${q.country})`,
   );
   console.log(
     `SERP Status: Google=${report.stage2.googleSerp.status} | Bing=${report.stage2.bingSerp.status}`,
@@ -223,9 +250,56 @@ function printFullSummary(report: FullAuditReport, outPath: string): void {
     if (s4.warnings.length > 0) {
       console.log(`  Warnings: ${s4.warnings.join(" | ")}`);
     }
-    if (s4.pdf) {
+    if (s4.pdfArtifacts?.brief) {
+      const b = s4.pdfArtifacts.brief;
+      console.log(
+        `\nExecutive Brief (${b.pageCount} pages, ${b.fileSizeBytes ? `${(b.fileSizeBytes / 1024).toFixed(1)} KB` : "? KB"}, ${b.overflowWarnings.length} overflow): ${b.pdfPath}`,
+      );
+    }
+    if (s4.pdfArtifacts?.dossier) {
+      const d = s4.pdfArtifacts.dossier;
+      console.log(
+        `Full Dossier (${d.pageCount} pages, ${d.fileSizeBytes ? `${(d.fileSizeBytes / 1024).toFixed(1)} KB` : "? KB"}, ${d.overflowWarnings.length} overflow): ${d.pdfPath}`,
+      );
+    }
+    if (s4.pdf && !s4.pdfArtifacts) {
       console.log(`\nPDF Report (${s4.pdf.pageCount} pages): ${s4.pdf.pdfPath}`);
       console.log(`HTML Preview: ${s4.pdf.htmlPath}`);
+    }
+  }
+
+  if (report.v3HealthScore || report.decisionEngine) {
+    console.log("\nV3.0 Deep Intelligence Summary:");
+    if (report.v3HealthScore) {
+      console.log(
+        `  6-Pillar Score: ${report.v3HealthScore.overallScore}/100 (${report.v3HealthScore.confidence}, ${report.v3HealthScore.availableWeightPercent}% weight)`,
+      );
+    }
+    if (report.decisionEngine) {
+      console.log(`  Archetype: ${report.decisionEngine.archetype.label}`);
+      for (const opp of report.decisionEngine.opportunities.slice(0, 4)) {
+        console.log(
+          `    - [${opp.quadrant}/${opp.roadmapPhase}] ${opp.title} (Impact ${opp.impactScore}, Effort ${opp.effortScore})`,
+        );
+      }
+    }
+    const ux = report.stage1.modules.uxCroBrand?.data;
+    if (ux) {
+      console.log(
+        `  Brand: ${ux.brandProfile.businessName} | Colors: ${ux.brandProfile.brandColors.join(", ") || "none"} | Axe Violations: ${ux.accessibility.totalViolations}`,
+      );
+    }
+    const vis = report.stage1.modules.visualCapture?.data;
+    if (vis) {
+      console.log(
+        `  Visuals: ${vis.assetsDir} (${vis.annotations.length} pins, ${vis.crops.length} crops)`,
+      );
+    }
+    const crawl = report.stage1.modules.multiPageCrawl?.data;
+    if (crawl) {
+      console.log(
+        `  Multi-Page Crawl: ${crawl.summary.pagesAudited} pages, ${crawl.summary.brokenPagesCount} broken, ${crawl.summary.thinContentPages.length} thin, ${crawl.summary.totalImgsMissingAlt} missing alts`,
+      );
     }
   }
 
@@ -242,6 +316,7 @@ async function main(): Promise<void> {
     const startedAtMs = Date.now();
     const stage4 = await runStage4SynthesisAndPdf(existing, {
       noPdf: args.noPdf,
+      pdfMode: args.pdfMode,
       noAi: args.noAi,
       pdfOut: args.pdfOut,
     });
@@ -265,7 +340,10 @@ async function main(): Promise<void> {
   }
 
   if (args.stage1Only) {
-    const report = await runStage1Recon(args.url, { bypassCache: args.noCache });
+    const report = await runStage1Recon(args.url, {
+      bypassCache: args.noCache,
+      skipVisuals: args.skipVisuals,
+    });
     const defaultOut = path.resolve(
       process.cwd(),
       "output",
@@ -274,7 +352,7 @@ async function main(): Promise<void> {
     const outPath = args.out ? path.resolve(process.cwd(), args.out) : defaultOut;
     await fs.mkdir(path.dirname(outPath), { recursive: true });
     await fs.writeFile(outPath, JSON.stringify(report, null, 2), "utf-8");
-    console.log(`\nAuditForge Stage 1 Recon — ${report.target.registrableDomain}`);
+    console.log(`\nMagnify Stage 1 Recon — ${report.target.registrableDomain}`);
     printStage1Block(report);
     console.log(`\nSaved JSON report: ${outPath}\n`);
     return;
@@ -284,10 +362,14 @@ async function main(): Promise<void> {
     keyword: args.keyword,
     city: args.city,
     country: args.country,
+    businessScope: args.scope,
     competitors: args.competitors,
     fullCompetitorPsi: args.fullCompetitorPsi,
     bypassCache: args.noCache,
+    skipVisuals: args.skipVisuals,
+    leanSerpMode: args.leanSerp,
     noPdf: args.noPdf,
+    pdfMode: args.pdfMode,
     noAi: args.noAi,
     pdfOut: args.pdfOut,
   });

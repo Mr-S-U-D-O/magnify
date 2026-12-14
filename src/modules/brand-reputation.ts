@@ -1,0 +1,187 @@
+import type { CompetitorCandidate, SerpProvider, SerpSearchResponse } from "../serp/types.js";
+import type { BrandReputationData, ModuleResult, NormalizedTarget } from "../types/audit.js";
+import { TTL_48H_MS } from "../utils/cache.js";
+import { makeModuleResult, runWithCacheAndIsolation } from "../utils/http.js";
+
+const SOURCE = "brandReputation";
+
+const REVIEW_PLATFORMS: Array<{ pattern: RegExp; name: string }> = [
+  { pattern: /hellopeter\.com/i, name: "HelloPeter" },
+  { pattern: /trustpilot\.com/i, name: "Trustpilot" },
+  { pattern: /google\.com\/maps|maps\.google/i, name: "Google Maps" },
+  { pattern: /yelp\.com/i, name: "Yelp" },
+  { pattern: /facebook\.com/i, name: "Facebook" },
+  { pattern: /tripadvisor\./i, name: "TripAdvisor" },
+  { pattern: /clutch\.co/i, name: "Clutch" },
+  { pattern: /snupit\.co\.za/i, name: "Snupit" },
+];
+
+const SOCIAL_DOMAIN_RE =
+  /(instagram\.com|facebook\.com|linkedin\.com|tiktok\.com|youtube\.com|twitter\.com|x\.com)\//i;
+
+export interface BrandReputationOptions {
+  bypassCache?: boolean;
+  businessName: string;
+  city?: string;
+  country: string;
+  serpProvider: SerpProvider;
+  commercialGoogleSerp?: SerpSearchResponse | null;
+  selectedCompetitors?: CompetitorCandidate[];
+  sitemapUrlCount?: number | null;
+  skipIndexQuery?: boolean;
+}
+
+export async function runBrandReputationRecon(
+  target: NormalizedTarget,
+  options: BrandReputationOptions,
+): Promise<ModuleResult<BrandReputationData>> {
+  const cleanName = options.businessName.trim() || target.registrableDomain;
+  const locationHint = options.city?.trim() || (options.country.toLowerCase() === "za" ? "South Africa" : options.country.toUpperCase());
+  const brandQuery = `"${cleanName}" ${locationHint}`.trim();
+
+  const cacheKey = `${target.registrableDomain}::${brandQuery}::${options.country}`;
+
+  return runWithCacheAndIsolation<BrandReputationData>(
+    SOURCE,
+    cacheKey,
+    TTL_48H_MS,
+    Boolean(options.bypassCache),
+    async (startedAtMs) => {
+      const brandSerpRes = await options.serpProvider.search({
+        engine: "google",
+        query: brandQuery,
+        country: options.country,
+        location: options.city,
+        bypassCache: options.bypassCache,
+      });
+
+      if (brandSerpRes.status !== "ok" || !brandSerpRes.data) {
+        return makeModuleResult<BrandReputationData>(
+          SOURCE,
+          brandSerpRes.status === "skipped" ? "skipped" : "insufficient_data",
+          null,
+          startedAtMs,
+          { reason: brandSerpRes.reason ?? "Brand SERP lookup unavailable" },
+        );
+      }
+
+      const brandSerp = brandSerpRes.data;
+      const kg = brandSerp.knowledgeGraph;
+      const commercialLocal = options.commercialGoogleSerp?.localPack ?? [];
+
+      // Cross-check prospect in commercial localPack
+      const prospectLocalMatch = commercialLocal.find(
+        (lp) =>
+          (lp.domain && lp.domain === target.registrableDomain) ||
+          lp.title.toLowerCase().includes(cleanName.toLowerCase()),
+      );
+
+      const prospectRating = kg?.rating ?? prospectLocalMatch?.rating ?? null;
+      const prospectReviews = kg?.reviewCount ?? prospectLocalMatch?.reviews ?? null;
+
+      const prospectGbp = {
+        found: Boolean(kg || prospectLocalMatch),
+        title: kg?.title ?? prospectLocalMatch?.title ?? null,
+        rating: prospectRating,
+        reviewCount: prospectReviews,
+        address: kg?.address ?? null,
+        phone: kg?.phone ?? null,
+        category: kg?.type ?? null,
+        hasKnowledgePanel: Boolean(kg),
+      };
+
+      // Competitor Reviews comparison from commercial localPack
+      const competitorReviews = (options.selectedCompetitors ?? []).map((comp) => {
+        const match = commercialLocal.find((lp) => lp.domain === comp.domain);
+        return {
+          domain: comp.domain,
+          title: match?.title ?? comp.domain,
+          rating: match?.rating ?? null,
+          reviewCount: match?.reviews ?? null,
+        };
+      });
+
+      // Third-party review sites & discovered social URLs from Brand SERP
+      const thirdPartyReviewSites: Array<{ platform: string; url: string; title: string }> = [];
+      const seenPlatforms = new Set<string>();
+      const discoveredSocialUrls = new Set<string>(kg?.socialProfiles ?? []);
+
+      for (const entry of brandSerp.organic) {
+        for (const rp of REVIEW_PLATFORMS) {
+          if (rp.pattern.test(entry.url) && !seenPlatforms.has(rp.name)) {
+            seenPlatforms.add(rp.name);
+            thirdPartyReviewSites.push({
+              platform: rp.name,
+              url: entry.url,
+              title: entry.title,
+            });
+          }
+        }
+        if (SOCIAL_DOMAIN_RE.test(entry.url)) {
+          discoveredSocialUrls.add(entry.url);
+        }
+      }
+
+      // Brand SERP Ownership
+      const prospectEntry = brandSerp.organic.find((o) => o.domain === target.registrableDomain);
+      const competitorsBiddingOnBrand = (brandSerp.paidAds ?? [])
+        .filter((ad) => ad.domain && ad.domain !== target.registrableDomain)
+        .map((ad) => ad.domain);
+
+      // Optional site:domain index coverage check
+      let indexedPagesEstimate: number | null = null;
+      let indexStatus: BrandReputationData["indexCoverage"]["status"] = "unknown";
+      const sitemapUrlCount = options.sitemapUrlCount ?? null;
+
+      if (!options.skipIndexQuery) {
+        try {
+          const siteRes = await options.serpProvider.search({
+            engine: "google",
+            query: `site:${target.registrableDomain}`,
+            country: options.country,
+            bypassCache: options.bypassCache,
+          });
+          if (siteRes.status === "ok" && siteRes.data) {
+            indexedPagesEstimate =
+              siteRes.data.estimatedTotalResults ?? siteRes.data.organic.length;
+            if (sitemapUrlCount && sitemapUrlCount > 0 && indexedPagesEstimate !== null) {
+              if (indexedPagesEstimate < Math.max(1, Math.floor(sitemapUrlCount * 0.4))) {
+                indexStatus = "under_indexed";
+              } else if (indexedPagesEstimate > Math.max(50, sitemapUrlCount * 3)) {
+                indexStatus = "index_bloat_risk";
+              } else {
+                indexStatus = "healthy";
+              }
+            } else if (indexedPagesEstimate !== null) {
+              indexStatus = indexedPagesEstimate > 0 ? "healthy" : "under_indexed";
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      const data: BrandReputationData = {
+        brandQuery,
+        prospectGbp,
+        competitorReviews,
+        thirdPartyReviewSites,
+        brandSerpOwnership: {
+          holdsRank1: prospectEntry?.position === 1,
+          prospectRank: prospectEntry?.position ?? null,
+          competitorsBiddingOnBrand: Array.from(new Set(competitorsBiddingOnBrand)),
+        },
+        indexCoverage: {
+          indexedPagesEstimate,
+          sitemapUrlCount,
+          status: indexStatus,
+        },
+        peopleAlsoAsk: options.commercialGoogleSerp?.peopleAlsoAsk ?? [],
+        relatedSearches: options.commercialGoogleSerp?.relatedSearches ?? [],
+        discoveredSocialUrls: Array.from(discoveredSocialUrls),
+      };
+
+      return makeModuleResult<BrandReputationData>(SOURCE, "ok", data, startedAtMs);
+    },
+  );
+}

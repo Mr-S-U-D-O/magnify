@@ -42,7 +42,7 @@ export async function runCrtSubdomains(
         {
           headers: {
             Accept: "application/json",
-            "User-Agent": "AuditForge/0.1 (+local-recon)",
+            "User-Agent": "Magnify/2.0 (+local-recon)",
           },
         },
         TIMEOUT_MS,

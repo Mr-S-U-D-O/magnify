@@ -1,7 +1,7 @@
-# AuditForge — Project Brief
+# Magnify — Project Brief
 
 ## 1. Mission
-**AuditForge** is a `$0/month` recurring cost, local-first SEO, Speed, Infrastructure, AI-Search, and Competitor Visibility audit engine.
+**Magnify** is a `$0/month` recurring cost, local-first SEO, Speed, Infrastructure, AI-Search, and Competitor Visibility audit engine.
 
 **Core Flow:**
 1. User enters a business URL (plus optional Keyword, City, Country).
@@ -21,3 +21,6 @@
 1. **Tri-State Module Wrapper:** Every data module must return a typed wrapper with `status: "ok" | "blocked" | "insufficient_data" | "timeout" | "error"`, strict timeouts, and `Promise.allSettled()` isolation so one failing source never crashes an audit.
 2. **No False "Missing" Claims:** Never report a metric or element as "missing" when the target site or upstream API returned `403`, a WAF challenge, or timed out. Surface the actual status (`blocked`, `timeout`, `insufficient_data`, `error`).
 3. **Zero LLM Hallucination:** Gemini Flash is strictly forbidden from inventing search volumes, traffic numbers, backlink counts, or unverified metrics not present in the verified telemetry JSON. All outputs must use Structured JSON with hard character limits enforced in code for PDF layout safety.
+
+## 4. Anti-Slop Craft Constitution
+All UI surfaces, Dual-PDF templates, and AI-synthesized copy must adhere to [docs/CRAFT_RULES.md](./CRAFT_RULES.md).

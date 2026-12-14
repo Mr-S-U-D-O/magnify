@@ -2,9 +2,13 @@ import { parse } from "tldts";
 import type { ModuleResult } from "../types/audit.js";
 import { TTL_48H_MS } from "../utils/cache.js";
 import { fetchWithTimeout, makeModuleResult, runWithCacheAndIsolation } from "../utils/http.js";
+import { recordApiUsage } from "../utils/usage-tracker.js";
 import type {
+  SerpKnowledgeGraph,
   SerpLocalPackEntry,
   SerpOrganicEntry,
+  SerpPaidAdEntry,
+  SerpPeopleAlsoAskItem,
   SerpProvider,
   SerpSearchParams,
   SerpSearchResponse,
@@ -34,10 +38,53 @@ interface BrightDataLocalItem {
   reviews?: number;
 }
 
+interface BrightDataKnowledge {
+  title?: string;
+  name?: string;
+  subtitle?: string;
+  type?: string;
+  description?: string;
+  rating?: number;
+  reviews_cnt?: number;
+  reviews?: number;
+  website?: string;
+  site?: string;
+  phone?: string;
+  address?: string;
+  hours?: string;
+  social_profiles?: Array<{ link?: string; url?: string } | string>;
+}
+
+interface BrightDataPaaItem {
+  question?: string;
+  answer?: string;
+  snippet?: string;
+}
+
+interface BrightDataRelatedItem {
+  text?: string;
+  query?: string;
+}
+
+interface BrightDataPaidItem {
+  rank?: number;
+  title?: string;
+  link?: string;
+  url?: string;
+  display_link?: string;
+  description?: string;
+}
+
 interface BrightDataPayload {
   organic?: BrightDataOrganicItem[];
   snack_pack?: BrightDataLocalItem[];
   local_pack?: BrightDataLocalItem[];
+  knowledge?: BrightDataKnowledge;
+  people_also_ask?: BrightDataPaaItem[];
+  related?: Array<BrightDataRelatedItem | string>;
+  paid?: BrightDataPaidItem[];
+  ads?: BrightDataPaidItem[];
+  general?: { results_cnt?: number };
 }
 
 function extractDomain(urlStr: string): string {
@@ -85,6 +132,72 @@ export function normalizeBrightDataResponse(
     };
   });
 
+  let knowledgeGraph: SerpKnowledgeGraph | undefined;
+  if (raw.knowledge && (raw.knowledge.title || raw.knowledge.name || raw.knowledge.website || raw.knowledge.description)) {
+    const kg = raw.knowledge;
+    const socialProfiles: string[] = [];
+    for (const sp of kg.social_profiles ?? []) {
+      const link = typeof sp === "string" ? sp : (sp.link ?? sp.url);
+      if (link) socialProfiles.push(link);
+    }
+    knowledgeGraph = {
+      title: kg.title ?? kg.name,
+      type: kg.type ?? kg.subtitle,
+      description: kg.description,
+      rating: typeof kg.rating === "number" ? kg.rating : undefined,
+      reviewCount:
+        typeof kg.reviews_cnt === "number"
+          ? kg.reviews_cnt
+          : typeof kg.reviews === "number"
+            ? kg.reviews
+            : undefined,
+      website: kg.website ?? kg.site,
+      phone: kg.phone,
+      address: kg.address,
+      hours: kg.hours,
+      ...(socialProfiles.length > 0 ? { socialProfiles } : {}),
+    };
+  }
+
+  const peopleAlsoAsk: SerpPeopleAlsoAskItem[] = [];
+  for (const item of raw.people_also_ask ?? []) {
+    if (item.question?.trim()) {
+      peopleAlsoAsk.push({
+        question: item.question.trim(),
+        snippet: (item.answer ?? item.snippet)?.trim() || undefined,
+      });
+      if (peopleAlsoAsk.length >= 8) break;
+    }
+  }
+
+  const relatedSearches: string[] = [];
+  for (const item of raw.related ?? []) {
+    const q = typeof item === "string" ? item : (item.text ?? item.query);
+    if (q?.trim()) {
+      relatedSearches.push(q.trim());
+      if (relatedSearches.length >= 8) break;
+    }
+  }
+
+  const rawPaid = raw.paid ?? raw.ads ?? [];
+  const paidAds: SerpPaidAdEntry[] = [];
+  for (let i = 0; i < rawPaid.length; i++) {
+    const ad = rawPaid[i]!;
+    const link = ad.link ?? ad.url ?? ad.display_link ?? "";
+    const domain = link.includes(".") ? extractDomain(link.startsWith("http") ? link : `https://${link}`) : "";
+    if (!ad.title && !domain) continue;
+    paidAds.push({
+      position: typeof ad.rank === "number" ? ad.rank : i + 1,
+      title: ad.title ?? domain,
+      domain,
+      displayUrl: ad.display_link ?? ad.link ?? ad.url,
+      description: ad.description,
+    });
+  }
+
+  const estimatedTotalResults =
+    typeof raw.general?.results_cnt === "number" ? raw.general.results_cnt : null;
+
   return {
     engine: params.engine,
     query: params.query,
@@ -92,6 +205,11 @@ export function normalizeBrightDataResponse(
     location: params.location,
     organic,
     localPack,
+    ...(knowledgeGraph ? { knowledgeGraph } : {}),
+    ...(peopleAlsoAsk.length > 0 ? { peopleAlsoAsk } : {}),
+    ...(relatedSearches.length > 0 ? { relatedSearches } : {}),
+    ...(paidAds.length > 0 ? { paidAds } : {}),
+    ...(estimatedTotalResults !== null ? { estimatedTotalResults } : {}),
   };
 }
 
@@ -122,6 +240,7 @@ export class BrightDataSerpProvider implements SerpProvider {
             : `https://www.bing.com/search?q=${encodeURIComponent(qWithLoc)}&cc=${encodeURIComponent(params.country)}&count=20&brd_json=1`;
 
         const timeoutMs = params.engine === "bing" ? BING_TIMEOUT_MS : GOOGLE_TIMEOUT_MS;
+        await recordApiUsage("brightDataSerp", 1).catch(() => {});
         const res = await fetchWithTimeout(
           "https://api.brightdata.com/request",
           {

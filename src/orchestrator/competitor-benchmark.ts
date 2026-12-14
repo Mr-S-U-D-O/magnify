@@ -5,8 +5,14 @@ import { runMdnObservatory } from "../modules/mdn-observatory.js";
 import { fetchOpenPageRank } from "../modules/open-pagerank.js";
 import { runPageSpeed } from "../modules/pagespeed.js";
 import { runSitemapAiReadiness } from "../modules/sitemap-ai-readiness.js";
-import type { CompetitorCandidate, CompetitorSelectionResult } from "../serp/types.js";
+import { saveCompetitor1ScreenshotsFromPage } from "../modules/visual-capture.js";
 import type {
+  CompetitorCandidate,
+  CompetitorClassification,
+  CompetitorSelectionResult,
+} from "../serp/types.js";
+import type {
+  AuthorityTrend,
   BrowserReconData,
   DnsHygieneData,
   MdnObservatoryData,
@@ -16,6 +22,7 @@ import type {
   PageSpeedData,
   SitemapAiReadinessData,
   Stage1AuditReport,
+  VisualAssetFile,
 } from "../types/audit.js";
 import { normalizeTargetUrl } from "../utils/url.js";
 
@@ -61,9 +68,14 @@ export interface CompetitorMatrixRow {
   role: "prospect" | "competitor";
   googleRank: number | null;
   bingRank: number | null;
+  relevanceScore?: number;
+  classification?: CompetitorClassification;
+  relevanceReason?: string;
   mobilePerformance: MatrixField<number>;
   mobileLcp: MatrixField<string>;
   openPageRank: MatrixField<number>;
+  referringDomains?: number | null;
+  authorityTrend?: AuthorityTrend;
   securityGrade: MatrixField<string>;
   dmarcStatus: MatrixField<string>;
   cms: MatrixField<string>;
@@ -89,6 +101,9 @@ function buildRowFromModules(params: {
   role: "prospect" | "competitor";
   googleRank: number | null;
   bingRank: number | null;
+  relevanceScore?: number;
+  classification?: CompetitorClassification;
+  relevanceReason?: string;
   browserRecon: ModuleResult<BrowserReconData>;
   pagespeed: ModuleResult<PageSpeedData>;
   sitemapAiReadiness: ModuleResult<SitemapAiReadinessData>;
@@ -112,6 +127,9 @@ function buildRowFromModules(params: {
     role: params.role,
     googleRank: params.googleRank,
     bingRank: params.bingRank,
+    ...(params.relevanceScore !== undefined ? { relevanceScore: params.relevanceScore } : {}),
+    ...(params.classification ? { classification: params.classification } : {}),
+    ...(params.relevanceReason ? { relevanceReason: params.relevanceReason } : {}),
     mobilePerformance: {
       value: mobPerf,
       display: mobPerf !== null ? `${mobPerf}/100` : naDisplay(psi.status),
@@ -125,10 +143,12 @@ function buildRowFromModules(params: {
     openPageRank: {
       value: params.openPageRankData ? params.openPageRankData.pageRankDecimal : null,
       display: params.openPageRankData
-        ? params.openPageRankData.pageRankDecimal.toFixed(2)
+        ? params.openPageRankData.pageRankDecimal.toFixed(1)
         : naDisplay(params.openPageRankStatus),
-      status: params.openPageRankStatus,
+      status: params.openPageRankData ? "ok" : params.openPageRankStatus,
     },
+    referringDomains: params.openPageRankData?.referringDomains ?? null,
+    authorityTrend: params.openPageRankData?.authorityTrend ?? "unknown",
     securityGrade: {
       value: mdn.status === "ok" && mdn.data ? mdn.data.grade : null,
       display: mdn.status === "ok" && mdn.data ? mdn.data.grade : naDisplay(mdn.status),
@@ -193,9 +213,14 @@ export async function benchmarkCompetitors(params: {
   selection: CompetitorSelectionResult;
   bypassCache?: boolean;
   fullCompetitorPsi?: boolean;
+  captureCompetitor1Assets?: { auditId: string; outputDir?: string };
 }): Promise<{
   bundles: CompetitorBenchmarkBundle[];
   matrix: CompetitorMatrixRow[];
+  comp1Visuals?: {
+    competitor1Desktop?: VisualAssetFile;
+    competitor1Mobile?: VisualAssetFile;
+  };
 }> {
   const candidates = params.selection.selectedCompetitors.slice(0, 3);
   const bypassCache = Boolean(params.bypassCache);
@@ -203,39 +228,64 @@ export async function benchmarkCompetitors(params: {
     ? ["mobile", "desktop"]
     : ["mobile"];
 
-  // Single batched Open PageRank call for prospect + competitors
+  // Reuse prospect OPR from Stage 1 when already available to avoid duplicate API calls
   const oprMap = new Map<string, OpenPageRankData>();
-  let oprBatchStatus: ModuleStatus = params.prospectReport.modules.openPageRank.status;
+  const prospectOpr = params.prospectReport.modules.openPageRank;
+  let oprBatchStatus: ModuleStatus = prospectOpr.status;
+  if (prospectOpr.status === "ok" && prospectOpr.data) {
+    oprMap.set(params.prospectReport.target.registrableDomain.toLowerCase(), prospectOpr.data);
+  }
 
   if (candidates.length > 0) {
+    const needProspectOpr = prospectOpr.status !== "ok" || !prospectOpr.data;
     const allDomains = [
-      params.prospectReport.target.registrableDomain,
+      ...(needProspectOpr ? [params.prospectReport.target.registrableDomain] : []),
       ...candidates.map((c) => c.domain),
     ];
-    const oprBatch = await fetchOpenPageRank(allDomains).catch((err) => ({
+    const oprBatch = await fetchOpenPageRank(allDomains, { bypassCache }).catch((err) => ({
       status: "error" as const,
       reason: err instanceof Error ? err.message : String(err),
     }));
 
     if (oprBatch.status === "ok") {
-      oprBatchStatus = "ok";
+      oprBatchStatus =
+        oprBatch.entries.length > 0 || oprMap.size > 0 ? "ok" : "insufficient_data";
       for (const entry of oprBatch.entries) {
         if (entry.domain) oprMap.set(entry.domain.toLowerCase(), entry);
       }
     } else if (oprBatch.status === "skipped") {
-      oprBatchStatus = "skipped";
-    } else {
+      if (oprMap.size === 0) oprBatchStatus = "skipped";
+    } else if (oprMap.size === 0) {
       oprBatchStatus = "error";
     }
   }
 
+  let comp1Visuals: {
+    competitor1Desktop?: VisualAssetFile;
+    competitor1Mobile?: VisualAssetFile;
+  } = {};
+
   const limit = pLimit(2);
-  const benchmarkOne = (candidate: CompetitorCandidate) =>
+  const benchmarkOne = (candidate: CompetitorCandidate, idx: number) =>
     limit(async (): Promise<CompetitorBenchmarkBundle> => {
       const target = normalizeTargetUrl(candidate.sampleUrl || `https://${candidate.domain}`);
+      const isComp1 = idx === 0 && Boolean(params.captureCompetitor1Assets);
       const [browserRecon, pagespeed, sitemapAiReadiness, dnsHygiene, mdnObservatory] =
         await Promise.all([
-          runBrowserRecon(target, { bypassCache }),
+          runBrowserRecon(target, {
+            bypassCache,
+            ...(isComp1
+              ? {
+                  onPageReady: async ({ page }) => {
+                    comp1Visuals = await saveCompetitor1ScreenshotsFromPage(
+                      page,
+                      params.captureCompetitor1Assets!.auditId,
+                      params.captureCompetitor1Assets!.outputDir,
+                    );
+                  },
+                }
+              : {}),
+          }),
           runPageSpeed(target, { bypassCache, strategies: psiStrategies }),
           runSitemapAiReadiness(target, { bypassCache }),
           runDnsHygiene(target, { bypassCache }),
@@ -254,13 +304,13 @@ export async function benchmarkCompetitors(params: {
       };
     });
 
-  let bundles = await Promise.all(candidates.map(benchmarkOne));
+  let bundles = await Promise.all(candidates.map((c, i) => benchmarkOne(c, i)));
 
   // Post-Recon Marketplace Safety Net: auto-promote 1 backupCandidate if a marketplace slipped through
   const marketplaceCount = bundles.filter((b) => b.isLikelyMarketplace).length;
   const backup = params.selection.backupCandidates[0];
   if (marketplaceCount > 0 && backup) {
-    const replacement = await benchmarkOne(backup);
+    const replacement = await benchmarkOne(backup, -1);
     // Fetch OPR for the promoted backup if needed
     if (oprBatchStatus === "ok" && !replacement.openPageRank) {
       const extraOpr = await fetchOpenPageRank([backup.domain]).catch(() => null);
@@ -298,6 +348,9 @@ export async function benchmarkCompetitors(params: {
       role: "competitor",
       googleRank: b.candidate.googleRank,
       bingRank: b.candidate.bingRank,
+      relevanceScore: b.candidate.relevanceScore,
+      classification: b.candidate.classification,
+      relevanceReason: b.candidate.relevanceReason,
       browserRecon: b.browserRecon,
       pagespeed: b.pagespeed,
       sitemapAiReadiness: b.sitemapAiReadiness,
@@ -311,5 +364,6 @@ export async function benchmarkCompetitors(params: {
   return {
     bundles,
     matrix: [prospectRow, ...compRows],
+    comp1Visuals,
   };
 }

@@ -33,6 +33,7 @@ describe("URL & tldts Normalization", () => {
     expect(za.normalizedUrl).toBe("https://www.plumbers-jhb.co.za/services/");
 
     const uk = normalizeTargetUrl("app.example.co.uk");
+    
     expect(uk.registrableDomain).toBe("example.co.uk");
     expect(uk.normalizedUrl).toBe("https://app.example.co.uk");
   });

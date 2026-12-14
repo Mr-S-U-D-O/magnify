@@ -1,5 +1,6 @@
 import { parse } from "tldts";
 import { isExcludedCompetitorDomain } from "../constants/directory-blocklist.js";
+import type { RawSerpCandidateForVerification } from "./competitor-verifier.js";
 import type {
   CompetitorCandidate,
   CompetitorSelectionResult,
@@ -33,34 +34,45 @@ export function isSerpDirectoryHeuristic(title?: string, snippet?: string): bool
   return SERP_DIRECTORY_PATTERNS.some((re) => re.test(combined));
 }
 
+export interface PreparedSerpPool {
+  prospectRanks: CompetitorSelectionResult["prospectRanks"];
+  candidatesForVerification: RawSerpCandidateForVerification[];
+  filteredOut: FilteredOutDomain[];
+  manualSelected?: CompetitorCandidate[];
+}
+
 /**
- * Locates the prospect's Google/Bing ranks and selects Top 3 real competitors
- * plus 3 backup candidates (#4–#6), filtering out directories/social/marketplaces.
+ * Locates prospect ranks across Google + Bing SERP arrays, deduplicates by eTLD+1,
+ * applies the directory blocklist + SERP directory heuristics, and prepares up to 15
+ * candidates for AI/deterministic relevance verification.
  */
-export function selectCompetitorsFromSerp(params: {
+export function prepareSerpCandidatePool(params: {
   prospectDomain: string;
-  googleSerp: SerpSearchResponse | null;
-  bingSerp: SerpSearchResponse | null;
+  googleSerps: SerpSearchResponse[];
+  bingSerps: SerpSearchResponse[];
   regions?: string[];
   manualCompetitors?: string[];
-}): CompetitorSelectionResult {
+}): PreparedSerpPool {
   const regions = params.regions ?? ["global", "za"];
   const prospectDomain = toRegistrableDomain(params.prospectDomain);
 
-  // Build rank lookup maps across Google & Bing
   const googleMap = new Map<string, { rank: number; url: string }>();
-  for (const entry of params.googleSerp?.organic ?? []) {
-    const dom = toRegistrableDomain(entry.domain || entry.url);
-    if (dom && !googleMap.has(dom)) {
-      googleMap.set(dom, { rank: entry.position, url: entry.url });
+  for (const serp of params.googleSerps) {
+    for (const entry of serp.organic ?? []) {
+      const dom = toRegistrableDomain(entry.domain || entry.url);
+      if (dom && !googleMap.has(dom)) {
+        googleMap.set(dom, { rank: entry.position, url: entry.url });
+      }
     }
   }
 
   const bingMap = new Map<string, { rank: number; url: string }>();
-  for (const entry of params.bingSerp?.organic ?? []) {
-    const dom = toRegistrableDomain(entry.domain || entry.url);
-    if (dom && !bingMap.has(dom)) {
-      bingMap.set(dom, { rank: entry.position, url: entry.url });
+  for (const serp of params.bingSerps) {
+    for (const entry of serp.organic ?? []) {
+      const dom = toRegistrableDomain(entry.domain || entry.url);
+      if (dom && !bingMap.has(dom)) {
+        bingMap.set(dom, { rank: entry.position, url: entry.url });
+      }
     }
   }
 
@@ -68,11 +80,13 @@ export function selectCompetitorsFromSerp(params: {
   const prospectBing = bingMap.get(prospectDomain) ?? null;
 
   const prospectStem = prospectDomain.split(".")[0] ?? prospectDomain;
-  const googleLocalPackMentioned = (params.googleSerp?.localPack ?? []).some((lp) => {
-    const lpDom = lp.domain ? toRegistrableDomain(lp.domain) : "";
-    if (lpDom && lpDom === prospectDomain) return true;
-    return lp.title.toLowerCase().includes(prospectStem);
-  });
+  const googleLocalPackMentioned = params.googleSerps.some((serp) =>
+    (serp.localPack ?? []).some((lp) => {
+      const lpDom = lp.domain ? toRegistrableDomain(lp.domain) : "";
+      if (lpDom && lpDom === prospectDomain) return true;
+      return lp.title.toLowerCase().includes(prospectStem);
+    }),
+  );
 
   const prospectRanks = {
     googleRank: prospectGoogle?.rank ?? null,
@@ -82,77 +96,77 @@ export function selectCompetitorsFromSerp(params: {
     googleLocalPackMentioned,
   };
 
-  // Manual override mode
   if (params.manualCompetitors && params.manualCompetitors.length > 0) {
     const seen = new Set<string>();
-    const selectedCompetitors: CompetitorCandidate[] = [];
+    const manualSelected: CompetitorCandidate[] = [];
     for (const raw of params.manualCompetitors) {
       const dom = toRegistrableDomain(raw);
       if (!dom || dom === prospectDomain || seen.has(dom)) continue;
       seen.add(dom);
       const g = googleMap.get(dom);
       const b = bingMap.get(dom);
-      selectedCompetitors.push({
+      manualSelected.push({
         domain: dom,
         sampleUrl: g?.url ?? b?.url ?? `https://${dom}`,
         googleRank: g?.rank ?? null,
         bingRank: b?.rank ?? null,
         selectionSource: "manual",
       });
-      if (selectedCompetitors.length >= 3) break;
+      if (manualSelected.length >= 3) break;
     }
 
     return {
       prospectRanks,
-      selectedCompetitors,
-      backupCandidates: [],
+      candidatesForVerification: [],
       filteredOut: [],
+      manualSelected,
     };
   }
 
-  // Organic SERP selection: Google first, then supplement from Bing
   const orderedCandidates: Array<{
     domain: string;
     sampleUrl: string;
-    title?: string;
-    snippet?: string;
+    title: string;
+    snippet: string;
   }> = [];
   const seenDomains = new Set<string>();
 
-  for (const entry of params.googleSerp?.organic ?? []) {
-    const dom = toRegistrableDomain(entry.domain || entry.url);
-    if (!dom || seenDomains.has(dom)) continue;
-    seenDomains.add(dom);
-    orderedCandidates.push({
-      domain: dom,
-      sampleUrl: entry.url,
-      title: entry.title,
-      snippet: entry.snippet,
-    });
+  for (const serp of params.googleSerps) {
+    for (const entry of serp.organic ?? []) {
+      const dom = toRegistrableDomain(entry.domain || entry.url);
+      if (!dom || seenDomains.has(dom)) continue;
+      seenDomains.add(dom);
+      orderedCandidates.push({
+        domain: dom,
+        sampleUrl: entry.url,
+        title: entry.title ?? dom,
+        snippet: entry.snippet ?? "",
+      });
+    }
   }
 
-  for (const entry of params.bingSerp?.organic ?? []) {
-    const dom = toRegistrableDomain(entry.domain || entry.url);
-    if (!dom || seenDomains.has(dom)) continue;
-    seenDomains.add(dom);
-    orderedCandidates.push({
-      domain: dom,
-      sampleUrl: entry.url,
-      title: entry.title,
-      snippet: entry.snippet,
-    });
+  for (const serp of params.bingSerps) {
+    for (const entry of serp.organic ?? []) {
+      const dom = toRegistrableDomain(entry.domain || entry.url);
+      if (!dom || seenDomains.has(dom)) continue;
+      seenDomains.add(dom);
+      orderedCandidates.push({
+        domain: dom,
+        sampleUrl: entry.url,
+        title: entry.title ?? dom,
+        snippet: entry.snippet ?? "",
+      });
+    }
   }
 
-  const validCandidates: CompetitorCandidate[] = [];
+  const candidatesForVerification: RawSerpCandidateForVerification[] = [];
   const filteredOut: FilteredOutDomain[] = [];
 
   for (const cand of orderedCandidates) {
     const g = googleMap.get(cand.domain);
     const b = bingMap.get(cand.domain);
 
-    if (cand.domain === prospectDomain) {
-      continue;
-    }
+    if (cand.domain === prospectDomain) continue;
 
     const exclusion = isExcludedCompetitorDomain(cand.domain, regions);
     if (exclusion.excluded) {
@@ -175,21 +189,64 @@ export function selectCompetitorsFromSerp(params: {
       continue;
     }
 
-    validCandidates.push({
+    candidatesForVerification.push({
       domain: cand.domain,
       sampleUrl: cand.sampleUrl,
+      title: cand.title,
+      snippet: cand.snippet,
       googleRank: g?.rank ?? null,
       bingRank: b?.rank ?? null,
-      selectionSource: "serp",
     });
 
-    if (validCandidates.length >= 6) break;
+    if (candidatesForVerification.length >= 15) break;
   }
 
   return {
     prospectRanks,
-    selectedCompetitors: validCandidates.slice(0, 3),
-    backupCandidates: validCandidates.slice(3, 6),
+    candidatesForVerification,
     filteredOut,
+  };
+}
+
+/**
+ * Backward-compatible synchronous selector (used in unit tests without AI verifier).
+ */
+export function selectCompetitorsFromSerp(params: {
+  prospectDomain: string;
+  googleSerp: SerpSearchResponse | null;
+  bingSerp: SerpSearchResponse | null;
+  regions?: string[];
+  manualCompetitors?: string[];
+}): CompetitorSelectionResult {
+  const pool = prepareSerpCandidatePool({
+    prospectDomain: params.prospectDomain,
+    googleSerps: params.googleSerp ? [params.googleSerp] : [],
+    bingSerps: params.bingSerp ? [params.bingSerp] : [],
+    regions: params.regions,
+    manualCompetitors: params.manualCompetitors,
+  });
+
+  if (pool.manualSelected) {
+    return {
+      prospectRanks: pool.prospectRanks,
+      selectedCompetitors: pool.manualSelected,
+      backupCandidates: [],
+      filteredOut: [],
+    };
+  }
+
+  const valid: CompetitorCandidate[] = pool.candidatesForVerification.slice(0, 6).map((c) => ({
+    domain: c.domain,
+    sampleUrl: c.sampleUrl,
+    googleRank: c.googleRank,
+    bingRank: c.bingRank,
+    selectionSource: "serp",
+  }));
+
+  return {
+    prospectRanks: pool.prospectRanks,
+    selectedCompetitors: valid.slice(0, 3),
+    backupCandidates: valid.slice(3, 6),
+    filteredOut: pool.filteredOut,
   };
 }

@@ -1,3 +1,7 @@
+/**
+ * Local file-based JSON cache (`./data/cache/<source>/<sha256>.json`) with
+ * 48h/72h TTLs and Windows-resilient atomic `.tmp` + `fs.rename()` writes.
+ */
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -21,9 +25,34 @@ function buildCacheFilePath(source: string, key: string, cacheDir = DEFAULT_CACH
 }
 
 /**
- * Reads a cached entry if it exists and has not exceeded `ttlMs`.
- * Returns null on miss, corruption, or expiration.
+ * Atomically writes UTF-8 content via a temp file + `fs.rename()`, retrying up to
+ * 3 times on Windows `EPERM`/`EBUSY` (antivirus/indexer lock) and cleaning up `.tmp` on failure.
  */
+export async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  await fs.writeFile(tmpPath, content, "utf-8");
+
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await fs.rename(tmpPath, filePath);
+        return;
+      } catch (err) {
+        const code = (err as { code?: string }).code;
+        if ((code === "EPERM" || code === "EBUSY") && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 50));
+          continue;
+        }
+        throw err;
+      }
+    }
+  } catch (err) {
+    await fs.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
 export async function getCached<T>(
   source: string,
   key: string,
@@ -39,22 +68,15 @@ export async function getCached<T>(
     const raw = await fs.readFile(filePath, "utf-8");
     const parsed = JSON.parse(raw) as CacheEnvelope<T>;
     const cachedAtMs = Date.parse(parsed.cachedAt);
-    if (!Number.isFinite(cachedAtMs)) {
-      return null;
-    }
+    if (!Number.isFinite(cachedAtMs)) return null;
     const now = options?.nowMs ?? Date.now();
-    if (now - cachedAtMs > ttlMs) {
-      return null;
-    }
+    if (now - cachedAtMs > ttlMs) return null;
     return parsed.data;
   } catch {
     return null;
   }
 }
 
-/**
- * Atomically writes a cache entry via a `.tmp` file + `fs.rename()`.
- */
 export async function setCached<T>(
   source: string,
   key: string,
@@ -62,17 +84,11 @@ export async function setCached<T>(
   options?: { cacheDir?: string; nowMs?: number },
 ): Promise<void> {
   const filePath = buildCacheFilePath(source, key, options?.cacheDir);
-  const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true });
-
   const envelope: CacheEnvelope<T> = {
     source,
     key,
     cachedAt: new Date(options?.nowMs ?? Date.now()).toISOString(),
     data,
   };
-
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tmpPath, JSON.stringify(envelope, null, 2), "utf-8");
-  await fs.rename(tmpPath, filePath);
+  await writeFileAtomic(filePath, JSON.stringify(envelope, null, 2));
 }

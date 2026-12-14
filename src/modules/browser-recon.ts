@@ -1,3 +1,4 @@
+import type { Page } from "playwright";
 import type {
   BrowserReconData,
   BrowserReconHeaders,
@@ -8,7 +9,7 @@ import type {
 import { withIsolatedBrowserContext } from "../utils/browser.js";
 import { TTL_48H_MS } from "../utils/cache.js";
 import { makeModuleResult, runWithCacheAndIsolation } from "../utils/http.js";
-import { normalizeInternalPath } from "../utils/url.js";
+import { assertSafePublicUrl, assertSafeResolvedUrl, normalizeInternalPath } from "../utils/url.js";
 
 const SOURCE = "browserRecon";
 const TIMEOUT_MS = 25_000;
@@ -111,13 +112,50 @@ function detectPixels(html: string, networkUrls: string[]): string[] {
     if (/static\.hotjar\.com/i.test(combined)) found.add("Hotjar");
     if (/clarity\.ms/i.test(combined)) found.add("Microsoft Clarity");
   }
+  if (/bat\.bing\.com|uetq/i.test(combined)) {
+    found.add("Microsoft UET");
+  }
+
+  return Array.from(found);
+}
+
+function detectMarketingSignals(html: string, networkUrls: string[]): string[] {
+  const found = new Set<string>();
+  const combined = `${html}\n${networkUrls.join("\n")}`;
+
+  const patterns: Array<[RegExp, string]> = [
+    [/klaviyo\.com|_learnq/i, "Klaviyo"],
+    [/js\.hs-scripts\.com|hsforms\.net|hubspot/i, "HubSpot"],
+    [/chimpstatic\.com|list-manage\.com|mailchimp/i, "Mailchimp"],
+    [/activehosted\.com|trackcmp\.net/i, "ActiveCampaign"],
+    [/sibautomation\.com|brevo\.com|sendinblue/i, "Brevo"],
+    [/zoho\.com\/crm|salesiq\.zoho/i, "Zoho CRM"],
+    [/calendly\.com/i, "Calendly"],
+    [/acuityscheduling\.com/i, "Acuity"],
+    [/intercom/i, "Intercom"],
+    [/tawk\.to/i, "Tawk.to"],
+    [/crisp\.chat/i, "Crisp"],
+    [/js\.driftt\.com/i, "Drift"],
+    [/zdassets\.com/i, "Zendesk"],
+    [/tidio/i, "Tidio"],
+    [/livechatinc\.com/i, "LiveChat"],
+    [/mixpanel\.com/i, "Mixpanel"],
+    [/plausible\.io/i, "Plausible"],
+  ];
+
+  for (const [re, label] of patterns) {
+    if (re.test(combined)) found.add(label);
+  }
 
   return Array.from(found);
 }
 
 export async function runBrowserRecon(
   target: NormalizedTarget,
-  options: { bypassCache?: boolean } = {},
+  options: {
+    bypassCache?: boolean;
+    onPageReady?: (ctx: { page: Page; data: BrowserReconData }) => Promise<void>;
+  } = {},
 ): Promise<ModuleResult<BrowserReconData>> {
   return runWithCacheAndIsolation<BrowserReconData>(
     SOURCE,
@@ -151,6 +189,7 @@ export async function runBrowserRecon(
             }
           });
 
+          await assertSafeResolvedUrl(target.normalizedUrl);
           const response = await page.goto(target.normalizedUrl, {
             waitUntil: "domcontentloaded",
             timeout: 20_000,
@@ -165,6 +204,9 @@ export async function runBrowserRecon(
               { reason: "No HTTP response received from target URL" },
             );
           }
+
+          // Guard against open-redirect SSRF into localhost or private LAN after navigation
+          await assertSafeResolvedUrl(page.url());
 
           // Short settle capped at 5s so chat widgets never hang scans
           await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
@@ -255,6 +297,16 @@ export async function runBrowserRecon(
               href: a.getAttribute("href") ?? "",
             }));
 
+            const socialRe =
+              /(instagram\.com|facebook\.com|linkedin\.com|tiktok\.com|youtube\.com|youtu\.be|twitter\.com|x\.com|wa\.me|whatsapp\.com)/i;
+            const socialLinks = Array.from(
+              new Set(
+                Array.from(document.querySelectorAll("a[href]"))
+                  .map((a) => (a as HTMLAnchorElement).href || a.getAttribute("href") || "")
+                  .filter((href) => /^https?:\/\//i.test(href) && socialRe.test(href)),
+              ),
+            ).slice(0, 30);
+
             return {
               title,
               metaDescription,
@@ -264,6 +316,7 @@ export async function runBrowserRecon(
               h2Count,
               schemaTypes: Array.from(new Set(schemaTypes)),
               rawNavLinks,
+              socialLinks,
             };
           });
 
@@ -305,7 +358,13 @@ export async function runBrowserRecon(
             hasMixedContent,
             schemaTypes: dom.schemaTypes,
             navLinks,
+            socialLinks: dom.socialLinks,
+            marketingSignals: detectMarketingSignals(html, networkUrls),
           };
+
+          if (options.onPageReady) {
+            await options.onPageReady({ page, data }).catch(() => {});
+          }
 
           return makeModuleResult<BrowserReconData>(SOURCE, "ok", data, startedAtMs, {
             httpStatus,

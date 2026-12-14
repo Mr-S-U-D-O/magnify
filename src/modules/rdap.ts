@@ -51,7 +51,7 @@ export async function runRdap(
         {
           headers: {
             Accept: "application/rdap+json, application/json",
-            "User-Agent": "AuditForge/0.1 (+local-recon)",
+            "User-Agent": "Magnify/2.0 (+local-recon)",
           },
           redirect: "follow",
         },

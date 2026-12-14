@@ -65,6 +65,8 @@ export interface BrowserReconData {
   hasMixedContent: boolean;
   schemaTypes: string[];
   navLinks: BrowserReconNavLink[];
+  socialLinks?: string[];
+  marketingSignals?: string[];
 }
 
 // 2. Google PageSpeed Insights v5
@@ -151,12 +153,18 @@ export interface MdnObservatoryData {
   failedHeaders: string[];
 }
 
-// 6. Open PageRank
+// 6. Open PageRank (Keywords Everywhere v1)
+export type AuthorityTrend = "rising" | "stable" | "declining" | "unknown";
+
 export interface OpenPageRankData {
   domain: string;
   pageRankDecimal: number;
   pageRankInteger: number;
   globalRank: number | null;
+  referringDomains?: number | null;
+  authorityTrend?: AuthorityTrend;
+  delta12m?: number | null;
+  asOf?: string | null;
 }
 
 // 7. Tranco Rank
@@ -247,6 +255,299 @@ export interface Stage1Modules {
   rdap: ModuleResult<RdapData>;
   crtSubdomains: ModuleResult<CrtSubdomainsData>;
   sitemapAiReadiness: ModuleResult<SitemapAiReadinessData>;
+  // V3.0 Deep Intelligence Modules (optional for V1/V2 backward compatibility)
+  uxCroBrand?: ModuleResult<UxCroBrandData>;
+  visualCapture?: ModuleResult<VisualCaptureData>;
+  multiPageCrawl?: ModuleResult<MultiPageCrawlData>;
+  socialActivity?: ModuleResult<SocialActivityData>;
+  paidAdSignals?: ModuleResult<PaidAdSignalsData>;
+  waybackHistory?: ModuleResult<WaybackHistoryData>;
+}
+
+// 11. UX, CRO, Brand & Accessibility (@axe-core/playwright)
+export interface BrandProfileData {
+  businessName: string;
+  taglineOrDescription: string | null;
+  logoUrl: string | null;
+  brandColors: string[];
+  primaryOfferingSummary: string | null;
+}
+
+export interface CroAuditData {
+  hasAboveFoldCtaDesktop: boolean;
+  hasAboveFoldCtaMobile: boolean;
+  primaryCtaText: string | null;
+  hasClickToCall: boolean;
+  phoneNumbersCount: number;
+  hasWhatsAppWidget: boolean;
+  hasLeadOrContactForm: boolean;
+  hasLiveChat: boolean;
+  liveChatProvider: string | null;
+  hasTrustSignals: boolean;
+  trustSignalDetails: string[];
+  hasPricingOrTransparentOffer: boolean;
+  mobileHorizontalOverflow: boolean;
+  smallTapTargetsCount: number;
+  brokenImagesCount: number;
+}
+
+export interface AxeViolationSummary {
+  id: string;
+  impact: string;
+  help: string;
+  nodesCount: number;
+  sampleSelector: string | null;
+}
+
+export interface AccessibilityAuditData {
+  totalViolations: number;
+  criticalCount: number;
+  seriousCount: number;
+  topViolations: AxeViolationSummary[];
+}
+
+export interface UxCroBrandData {
+  brandProfile: BrandProfileData;
+  croAudit: CroAuditData;
+  accessibility: AccessibilityAuditData;
+}
+
+// 12. Visual Capture & Annotated Screenshots
+export interface VisualAnnotation {
+  pinNumber: number;
+  viewport: "desktop" | "mobile";
+  severity: "critical" | "warning" | "positive";
+  label: string;
+  detail: string;
+  elementSelector?: string;
+  cropFilename?: string;
+}
+
+export interface VisualAssetFile {
+  filename: string;
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+}
+
+export interface VisualCaptureData {
+  assetsDir: string;
+  desktopHero?: VisualAssetFile;
+  mobileHero?: VisualAssetFile;
+  desktopAnnotated?: VisualAssetFile;
+  mobileAnnotated?: VisualAssetFile;
+  competitor1Desktop?: VisualAssetFile;
+  competitor1Mobile?: VisualAssetFile;
+  crops: VisualAssetFile[];
+  annotations: VisualAnnotation[];
+}
+
+// 13. Multi-Page Deep Site Crawl (6-8 commercial pages)
+export interface CrawledPageDiagnostic {
+  url: string;
+  path: string;
+  statusCode: number;
+  redirectedTo: string | null;
+  title: string | null;
+  titleLength: number;
+  metaDescription: string | null;
+  metaLength: number;
+  h1Count: number;
+  wordCount: number;
+  imgCount: number;
+  imgsMissingAlt: number;
+  hasOgTitle: boolean;
+  hasOgImage: boolean;
+  internalLinksCount: number;
+}
+
+export interface MultiPageCrawlSummary {
+  pagesAudited: number;
+  brokenPagesCount: number;
+  redirectChainsCount: number;
+  thinContentPages: string[];
+  duplicateTitleGroups: string[][];
+  duplicateMetaGroups: string[][];
+  missingH1Pages: string[];
+  totalImgsMissingAlt: number;
+  missingOgShareCardPagesCount: number;
+  avgWordCount: number;
+}
+
+export interface MultiPageCrawlData {
+  pagesCrawled: CrawledPageDiagnostic[];
+  summary: MultiPageCrawlSummary;
+}
+
+// 14. Brand Reputation, GBP Reviews & Buyer Questions
+export interface CompetitorReviewComparison {
+  domain: string;
+  title: string;
+  rating: number | null;
+  reviewCount: number | null;
+}
+
+export interface BrandReputationData {
+  brandQuery: string;
+  prospectGbp: {
+    found: boolean;
+    title: string | null;
+    rating: number | null;
+    reviewCount: number | null;
+    address: string | null;
+    phone: string | null;
+    category: string | null;
+    hasKnowledgePanel: boolean;
+  };
+  competitorReviews: CompetitorReviewComparison[];
+  thirdPartyReviewSites: Array<{ platform: string; url: string; title: string }>;
+  brandSerpOwnership: {
+    holdsRank1: boolean;
+    prospectRank: number | null;
+    competitorsBiddingOnBrand: string[];
+  };
+  indexCoverage: {
+    indexedPagesEstimate: number | null;
+    sitemapUrlCount: number | null;
+    status: "healthy" | "under_indexed" | "index_bloat_risk" | "unknown";
+  };
+  peopleAlsoAsk: Array<{ question: string; snippet?: string }>;
+  relatedSearches: string[];
+  discoveredSocialUrls: string[];
+}
+
+// 15. Social Activity & Channel Footprint
+export type SocialChannelPlatform =
+  | "Instagram"
+  | "Facebook"
+  | "LinkedIn"
+  | "TikTok"
+  | "YouTube"
+  | "X"
+  | "WhatsApp";
+
+export type SocialChannelStatus =
+  | "linked_and_found"
+  | "found_in_serp_not_linked"
+  | "broken_link"
+  | "linked_unverified"
+  | "not_detected";
+
+export interface SocialChannelRecord {
+  platform: SocialChannelPlatform;
+  status: SocialChannelStatus;
+  url: string | null;
+  handle: string | null;
+  httpStatus?: number;
+  serpSnippet?: string | null;
+}
+
+export interface SocialActivityData {
+  channels: SocialChannelRecord[];
+  activeChannelsCount: number;
+  missingCoreChannels: SocialChannelPlatform[];
+  brokenSocialLinks: string[];
+}
+
+// 16. Paid Ads & Marketing Stack Signals
+export interface PaidAdSignalsData {
+  adPixels: string[];
+  analyticsTools: string[];
+  crmAndEmail: string[];
+  conversionTools: string[];
+  prospectRunningGoogleAdsOnTargetQuery: boolean;
+  competitorsRunningGoogleAds: Array<{ domain: string; adTitle: string }>;
+  adSpendLeakWarning: boolean;
+  adSpendLeakReason: string | null;
+  googleAdsTransparencyUrl: string;
+}
+
+// 17. Wayback Machine Historical Activity & Redesign Cadence
+export interface WaybackMonthlyPoint {
+  month: string; // YYYY-MM
+  captures: number;
+  avgBytes: number;
+}
+
+export interface WaybackHistoryData {
+  firstArchivedYear: number | null;
+  latestSnapshotDate: string | null;
+  totalMonthlyCaptures: number;
+  capturesLast12Months: number;
+  estimatedLastMajorChangeDate: string | null;
+  monthlyTimeline: WaybackMonthlyPoint[];
+}
+
+// 18. V3.0 6-Pillar Scoring & Decision Engine
+export type V3PillarKey =
+  | "speedAndMobile"
+  | "uxAndConversion"
+  | "searchAndMultiPageSeo"
+  | "onlineActivityBrandSocial"
+  | "authorityAndCompetitive"
+  | "securityEmailAiReadiness";
+
+export interface V3PillarScore {
+  key: V3PillarKey;
+  label: string;
+  baseWeight: number;
+  effectiveWeight: number;
+  score: number | null;
+  included: boolean;
+  reasons: string[];
+}
+
+export interface V3HealthScoreBreakdown {
+  overallScore: number;
+  confidence: "high" | "medium" | "low";
+  availableWeightPercent: number;
+  pillarScores: Record<V3PillarKey, V3PillarScore>;
+  excludedSignals: ExcludedSignal[];
+}
+
+export type StrategicArchetypeId =
+  | "paying_for_clicks_leaky_site"
+  | "invisible_on_search_solid_site"
+  | "outpaced_by_faster_rivals"
+  | "trust_and_deliverability_risk"
+  | "growth_optimization_ready";
+
+export interface StrategicArchetype {
+  id: StrategicArchetypeId;
+  label: string;
+  summary: string;
+  primaryBottleneck: string;
+}
+
+export type DecisionQuadrant = "quick_win" | "major_project" | "fill_in" | "long_term";
+export type RoadmapPhase = "days_1_30" | "days_31_60" | "days_61_90";
+
+export interface DecisionOpportunity {
+  id: string;
+  pillar: V3PillarKey;
+  title: string;
+  evidence: string;
+  clientImpact: string;
+  impactScore: number; // 1-10
+  effortScore: number; // 1-10
+  quadrant: DecisionQuadrant;
+  roadmapPhase: RoadmapPhase;
+  estimatedTime: string;
+  copyPasteSnippet?: string;
+}
+
+export type IndustryVertical =
+  | "local_trades"
+  | "ecommerce_dtc"
+  | "b2b_services"
+  | "clinic_hospitality"
+  | "general";
+
+export interface DecisionEngineResult {
+  archetype: StrategicArchetype;
+  opportunities: DecisionOpportunity[];
+  primaryOutreachHook?: string;
+  observableLeakChain?: string;
 }
 
 export interface Stage1AuditReport {
@@ -255,5 +556,6 @@ export interface Stage1AuditReport {
   totalDurationMs: number;
   target: NormalizedTarget;
   healthScore: HealthScoreBreakdown;
+  v3HealthScore?: V3HealthScoreBreakdown;
   modules: Stage1Modules;
 }

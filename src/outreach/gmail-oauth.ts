@@ -1,0 +1,135 @@
+import type { OAuthConnectionRecord, StoragePorts } from "../core/ports/repositories.js";
+import { decryptSecret, encryptSecret } from "./crypto-vault.js";
+
+/**
+ * Drafts-Only / Human-Sends OAuth2 Scopes:
+ * `gmail.compose` allows creating drafts (`users.drafts.create`) without granting
+ * unattended `gmail.send` permissions. `gmail.readonly` enables sent-detection,
+ * reply triage, and DSN bounce parsing.
+ */
+export const GMAIL_OAUTH_SCOPES = [
+  "https://www.googleapis.com/auth/gmail.compose",
+  "https://www.googleapis.com/auth/gmail.readonly",
+  "https://www.googleapis.com/auth/userinfo.email",
+] as const;
+
+export function buildGmailOAuthStartUrl(params: {
+  clientId: string;
+  redirectUri: string;
+  state: string;
+}): string {
+  const q = new URLSearchParams({
+    client_id: params.clientId,
+    redirect_uri: params.redirectUri,
+    response_type: "code",
+    scope: GMAIL_OAUTH_SCOPES.join(" "),
+    access_type: "offline",
+    prompt: "consent",
+    state: params.state,
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${q.toString()}`;
+}
+
+export async function exchangeGmailOAuthCode(params: {
+  code: string;
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  fetchFn?: typeof fetch;
+}): Promise<{
+  accessToken: string;
+  refreshToken: string;
+  expiresInSec: number;
+}> {
+  const fetchFn = params.fetchFn ?? globalThis.fetch;
+  const res = await fetchFn("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      code: params.code,
+      client_id: params.clientId,
+      client_secret: params.clientSecret,
+      redirect_uri: params.redirectUri,
+      grant_type: "authorization_code",
+    }).toString(),
+  });
+  const json = (await res.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    error?: string;
+  };
+  if (!res.ok || !json.access_token || !json.refresh_token) {
+    throw new Error(`Gmail OAuth code exchange failed: ${json.error ?? res.status}`);
+  }
+  return {
+    accessToken: json.access_token,
+    refreshToken: json.refresh_token,
+    expiresInSec: json.expires_in ?? 3600,
+  };
+}
+
+export async function getValidGmailAccessToken(params: {
+  ports: StoragePorts;
+  connection: OAuthConnectionRecord;
+  encryptionKey: string;
+  clientId: string;
+  clientSecret: string;
+  fetchFn?: typeof fetch;
+}): Promise<string> {
+  const { ports, connection, encryptionKey } = params;
+  const expMs = Date.parse(connection.tokenExpiresAt);
+  if (Number.isFinite(expMs) && expMs > Date.now() + 90_000) {
+    return decryptSecret(connection.accessTokenEnc, encryptionKey);
+  }
+
+  const refreshToken = await decryptSecret(connection.refreshTokenEnc, encryptionKey);
+  const fetchFn = params.fetchFn ?? globalThis.fetch;
+  const res = await fetchFn("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: params.clientId,
+      client_secret: params.clientSecret,
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    }).toString(),
+  });
+
+  const json = (await res.json().catch(() => ({}))) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    error?: string;
+  };
+
+  if (!res.ok || !json.access_token) {
+    if (json.error === "invalid_grant") {
+      await ports.oauth.update(connection.id, { status: "expired_needs_reauth" });
+      await ports.notifications.create({
+        operatorId: connection.operatorId,
+        kind: "reauth_needed",
+        leadId: null,
+        outreachEmailId: null,
+        message: `Gmail token for ${connection.senderEmail} expired (invalid_grant). Reconnect in Settings.`,
+      });
+      throw new Error("Gmail OAuth token expired (invalid_grant) — needs reauth");
+    }
+    throw new Error(`Gmail token refresh failed (${res.status}): ${json.error ?? "unknown"}`);
+  }
+
+  const nextExp = new Date(Date.now() + (json.expires_in ?? 3600) * 1000).toISOString();
+  const nextAccessEnc = await encryptSecret(json.access_token, encryptionKey);
+  const nextRefreshEnc = json.refresh_token
+    ? await encryptSecret(json.refresh_token, encryptionKey)
+    : connection.refreshTokenEnc;
+
+  await ports.oauth.update(connection.id, {
+    accessTokenEnc: nextAccessEnc,
+    refreshTokenEnc: nextRefreshEnc,
+    tokenExpiresAt: nextExp,
+    status: "connected",
+  });
+
+  return json.access_token;
+}

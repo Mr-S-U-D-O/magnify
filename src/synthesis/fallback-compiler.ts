@@ -1,6 +1,9 @@
-import { truncateAtWordBoundary } from "./text-guard.js";
+import type { DecisionOpportunity, V3PillarKey } from "../types/audit.js";
+import { applyDualTextGuardAndAntiHallucination, truncateAtWordBoundary } from "./text-guard.js";
 import type {
   ActionableFix,
+  ClientDualNarrative,
+  ClientFixCard,
   CompiledReportNarrative,
   VerifiedEvidenceBundle,
 } from "./types.js";
@@ -76,8 +79,12 @@ export function buildDeterministicNarrative(
   // Fix 2: Mobile Speed Culprit (if PSI available and < 90 or has culprits)
   if (speed && speed.topCulprits.length > 0) {
     const c = speed.topCulprits[0]!;
-    const savingsStr = c.overallSavingsMs ? ` (~${c.overallSavingsMs}ms potential savings)` : "";
-    const assetHint = c.topAsset ? ` on ${c.topAsset.split("/").pop()?.slice(0, 45)}` : "";
+    const savingsParts = [
+      c.savingsFormatted ? `~${c.savingsFormatted}` : null,
+      c.wastedFormatted ? `${c.wastedFormatted}` : null,
+    ].filter(Boolean);
+    const savingsStr = savingsParts.length > 0 ? ` (${savingsParts.join(", ")} wasted)` : "";
+    const assetHint = c.topAsset ? ` on ${c.topAsset}` : "";
     fixes.push({
       id: "fix-speed",
       priority: (speed.mobilePerformance ?? 100) < 75 ? "CRITICAL" : "HIGH",
@@ -209,4 +216,173 @@ export function buildDeterministicNarrative(
     priorityFixes: fixes.slice(0, 4),
     quickSummaryBullets,
   };
+}
+
+const PILLAR_PLAIN_LABELS: Record<V3PillarKey, string> = {
+  speedAndMobile: "Mobile Speed",
+  uxAndConversion: "UX & Conversion",
+  searchAndMultiPageSeo: "Search & SEO",
+  onlineActivityBrandSocial: "Brand & Social",
+  authorityAndCompetitive: "Site Authority",
+  securityEmailAiReadiness: "Security & AI",
+};
+
+function opportunityToClientFixCard(opp: DecisionOpportunity): ClientFixCard {
+  const priority: ClientFixCard["priority"] =
+    opp.impactScore >= 9
+      ? "CRITICAL"
+      : opp.quadrant === "quick_win"
+        ? "QUICK_WIN"
+        : "HIGH";
+
+  const steps: string[] = [
+    `Review the affected area: ${truncateAtWordBoundary(opp.evidence, 92)}`,
+    opp.copyPasteSnippet
+      ? "Apply the ready-to-use configuration snippet below to your site or DNS settings."
+      : `Implement this update with your web team (${opp.estimatedTime}).`,
+    "Re-verify the live page on mobile and desktop once published.",
+  ];
+
+  return {
+    id: opp.id,
+    priority,
+    roadmapPhase: opp.roadmapPhase,
+    pillarLabel: PILLAR_PLAIN_LABELS[opp.pillar] ?? "Website Growth",
+    effort: opp.estimatedTime,
+    impactScore: opp.impactScore,
+    effortScore: opp.effortScore,
+    title: opp.title,
+    whatWeFound: opp.evidence,
+    whyItMatters: opp.clientImpact,
+    steps,
+    ...(opp.copyPasteSnippet ? { copyPasteSnippet: opp.copyPasteSnippet } : {}),
+  };
+}
+
+export function buildDeterministicDualNarrative(
+  bundle: VerifiedEvidenceBundle,
+): ClientDualNarrative {
+  const v3 = bundle.v3;
+  const clientName = v3?.clientDisplayName ?? bundle.prospectDomain;
+  const score = v3?.v3HealthScore?.overallScore ?? bundle.healthScore.overallScore;
+  const archetype = v3?.decisionEngine?.archetype;
+  const speed = bundle.verifiedFacts.speed;
+  const sec = bundle.verifiedFacts.securityAndEmail;
+  const serp = bundle.verifiedFacts.serpAndCompetitors;
+  const cro = v3?.croAudit;
+  const brandRep = v3?.brandReputation;
+  const social = v3?.socialActivity;
+  const crawl = v3?.multiPageSummary;
+  const wb = v3?.waybackHistory;
+
+  const comp1 = serp.competitorMatrix.find((r) => r.role === "competitor");
+  const opps = v3?.decisionEngine?.opportunities ?? [];
+
+  let roadmapFixes: ClientFixCard[] = opps.map(opportunityToClientFixCard);
+  if (roadmapFixes.length < 3) {
+    const legacy = buildDeterministicNarrative(bundle);
+    for (const f of legacy.priorityFixes) {
+      if (roadmapFixes.length >= 6) break;
+      if (roadmapFixes.some((r) => r.id === f.id)) continue;
+      roadmapFixes.push({
+        id: f.id,
+        priority: f.priority,
+        roadmapPhase: f.priority === "QUICK_WIN" ? "days_1_30" : "days_31_60",
+        pillarLabel: f.category,
+        effort: f.effort,
+        impactScore: f.priority === "CRITICAL" ? 9 : 7,
+        effortScore: f.priority === "QUICK_WIN" ? 3 : 6,
+        title: f.title,
+        whatWeFound: f.verifiedEvidence,
+        whyItMatters: f.businessImpact,
+        steps: f.steps.length >= 2 ? f.steps : [f.steps[0] ?? "Apply this fix.", "Verify live."],
+        ...(f.copyPasteSnippet ? { copyPasteSnippet: f.copyPasteSnippet } : {}),
+      });
+    }
+  }
+
+  const topThreeFixes = roadmapFixes.slice(0, 3);
+
+  const brandSnapshot =
+    v3?.brandProfile?.taglineOrDescription ||
+    v3?.brandProfile?.primaryOfferingSummary ||
+    `${clientName} (${bundle.prospectDomain}) competes for "${bundle.targetQuery}" in ${bundle.country.toUpperCase()}.`;
+
+  const coverHeadline = `${clientName} — ${archetype?.label ?? `${score}/100 search & website findings`}`;
+
+  const rankPhrase =
+    serp.googleRank !== null
+      ? `ranks #${serp.googleRank} on Google`
+      : `is currently outside the Google Top 20`;
+
+  const executiveVerdict = `Your website scores ${score}/100 overall and ${rankPhrase} for "${bundle.targetQuery}". ${archetype?.primaryBottleneck ? `Your biggest opportunity is resolving ${archetype.primaryBottleneck.toLowerCase()}.` : "Focused fixes below will lift visibility and conversions."}`;
+
+  const comp1RankStr = comp1?.googleRank !== null && comp1?.googleRank !== undefined ? `#${comp1.googleRank}` : "unranked";
+  const competitorTakeaway = comp1
+    ? `${comp1.domain} ranks ${comp1RankStr} on Google (${comp1.mobilePerformance.display} mobile speed, ${comp1.openPageRank.display} authority) while ${serp.missingMoneyPages.length > 0 ? `capturing ${serp.missingMoneyPages.length} service/product topics your site lacks.` : "competing for the same buyer searches."}`
+    : `Competitors are actively capturing buyer searches for "${bundle.targetQuery}".`;
+
+  const dossierBridgeTeaser = `We also mapped ${serp.missingMoneyPages.length > 0 ? `${serp.missingMoneyPages.length} missing service pages` : "your page-by-page crawl"}${brandRep?.peopleAlsoAsk.length ? `, ${brandRep.peopleAlsoAsk.length} buyer Google questions` : ""}, and a 90-day fix sequence for ${clientName}.`;
+
+  const keyTakeaways: string[] = [
+    archetype
+      ? `${archetype.label}: ${truncateAtWordBoundary(archetype.primaryBottleneck, 72)}`
+      : `Overall digital health score: ${score}/100 across 6 client-facing pillars.`,
+    speed?.mobilePerformance !== null && speed?.mobilePerformance !== undefined
+      ? `Mobile speed is ${speed.mobilePerformance}/100 (${speed.mobileLcpDisplay ?? "N/A"} load time vs 2.5s target).`
+      : `Email authentication: DMARC is ${sec.dmarcStatus ?? "not verified"} and browser security is Grade ${sec.mdnGrade ?? "N/A"}.`,
+    serp.missingMoneyPages.length > 0
+      ? `${serp.missingMoneyPages.length} high-intent commercial pages found on competitors are missing from your site.`
+      : `${social ? `${social.activeChannelsCount} active social channels` : "Social & brand footprint"} and ${brandRep?.prospectGbp.found ? `${brandRep.prospectGbp.reviewCount ?? 0} Google reviews` : "brand search visibility"} measured.`,
+  ];
+
+  const uxTeardownNarrative = cro
+    ? `Your desktop site ${cro.hasAboveFoldCtaDesktop ? "shows" : "lacks"} an immediate action button and ${cro.hasWhatsAppWidget || cro.hasClickToCall ? "offers direct WhatsApp/phone contact" : "lacks quick-tap WhatsApp or phone links"}. Automated usability checks found ${v3?.accessibilityViolations ?? 0} accessibility issue(s).`
+    : `We inspected your live desktop and mobile experience to evaluate above-the-fold clarity, contact pathways, and mobile usability.`;
+
+  const speedNarrative =
+    speed?.mobilePerformance !== null && speed?.mobilePerformance !== undefined
+      ? `Your mobile site scores ${speed.mobilePerformance}/100 with a ${speed.mobileLcpDisplay ?? "N/A"} main-content load time (Google's fast benchmark is 2.5s).${comp1 ? ` Top rival ${comp1.domain} loads in ${comp1.mobileLcp.display}.` : ""}`
+      : `Live mobile speed telemetry was unavailable for this run; speed bottlenecks should be checked directly in PageSpeed Insights.`;
+
+  const onlineActivityNarrative = `${brandRep?.prospectGbp.found ? `Your Google Business Profile shows ${brandRep.prospectGbp.rating ?? "N/A"}★ across ${brandRep.prospectGbp.reviewCount ?? 0} reviews.` : "No Google Business Profile panel appeared on your brand search."} ${social ? `${social.activeChannelsCount} social channel(s) were detected.` : ""} ${wb ? `Archive history spans back to ${wb.firstArchivedYear ?? "recent months"}.` : ""}`.trim();
+
+  const competitorShowdownNarrative = comp1
+    ? `Side-by-side against ${comp1.domain} (Google ${comp1RankStr}): your site ${serp.googleRank ? `ranks #${serp.googleRank}` : "is unranked in the Top 20"} for "${bundle.targetQuery}".`
+    : `Comparing your search footprint, site authority, and technical readiness against top local/industry rivals.`;
+
+  const technicalAndAiNarrative = `${crawl ? `Across ${crawl.pagesAudited} crawled commercial pages, ${crawl.brokenPagesCount} broken link(s) and ${crawl.totalImgsMissingAlt} missing image descriptions were found. ` : ""}Email protection (DMARC) is ${sec.dmarcStatus ?? "N/A"} and browser security is Grade ${sec.mdnGrade ?? "N/A"}.`;
+
+  const buyerDemandNarrative =
+    serp.missingMoneyPages.length > 0
+      ? `Competitors rank with ${serp.missingMoneyPages.length} dedicated commercial pages your website is missing. ${brandRep?.peopleAlsoAsk.length ? `Plus, buyers are actively asking Google ${brandRep.peopleAlsoAsk.length} specific questions you can answer.` : ""}`
+      : `Expanding dedicated service, FAQ, and buyer-question pages helps capture high-intent Google and AI search traffic.`;
+
+  const roadmapIntro = `Your prioritized 30-60-90 day action plan sequences quick conversion and security wins in Month 1 before tackling larger speed and content expansions.`;
+
+  const raw: ClientDualNarrative = {
+    source: "deterministic_fallback",
+    brief: {
+      coverHeadline,
+      brandSnapshot,
+      executiveVerdict,
+      competitorTakeaway,
+      topThreeFixes,
+      dossierBridgeTeaser,
+    },
+    dossier: {
+      executiveSummary: `${brandSnapshot} ${executiveVerdict}`,
+      keyTakeaways,
+      uxTeardownNarrative,
+      speedNarrative,
+      onlineActivityNarrative,
+      competitorShowdownNarrative,
+      technicalAndAiNarrative,
+      buyerDemandNarrative,
+      roadmapIntro,
+      roadmapFixes,
+    },
+  };
+
+  return applyDualTextGuardAndAntiHallucination(raw, raw).narrative;
 }

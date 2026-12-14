@@ -130,10 +130,17 @@ export function renderAuditHtml(params: {
   const matrixRowsHtml = verifiedFacts.serpAndCompetitors.competitorMatrix
     .map((row) => {
       const isProspect = row.role === "prospect";
+      const oprCell =
+        row.openPageRank.value !== null
+          ? row.referringDomains !== null && row.referringDomains !== undefined
+            ? `${row.openPageRank.value.toFixed(1)} <span style="color:#64748B;font-size:7.5px">(${row.referringDomains} ref)</span>`
+            : row.openPageRank.value.toFixed(1)
+          : esc(row.openPageRank.display);
       return `<tr class="${isProspect ? "prospect-row" : ""}">
         <td class="col-domain">${esc(row.domain)}${isProspect ? ' <span class="you-tag">YOU</span>' : ""}</td>
         <td>${row.googleRank !== null ? `#${row.googleRank}` : "—"}</td>
         <td>${esc(row.mobilePerformance.display)}</td>
+        <td>${oprCell}</td>
         <td>${esc(row.securityGrade.display)}</td>
         <td>${esc(row.dmarcStatus.display)}</td>
         <td>${esc(row.hasLocalOrOrgSchema.display)}</td>
@@ -206,7 +213,7 @@ export function renderAuditHtml(params: {
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>AuditForge Report — ${esc(bundle.prospectDomain)}</title>
+<title>Magnify Report — ${esc(bundle.prospectDomain)}</title>
 <style>
   @page { size: A4 portrait; margin: 0; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -391,7 +398,7 @@ export function renderAuditHtml(params: {
     <div class="page-body">
       <div class="banner">
         <div>
-          <div class="kicker">Website &amp; Search Visibility Audit</div>
+          <div class="kicker">Magnify &bull; Website &amp; Search Visibility Audit</div>
           <div class="domain-title">${esc(bundle.prospectDomain)}</div>
           <div class="banner-sub">Target Query: &ldquo;${esc(bundle.targetQuery)}&rdquo; &bull; Country: ${esc(bundle.country.toUpperCase())} &bull; Audited: ${esc(auditDate)}</div>
         </div>
@@ -448,6 +455,7 @@ export function renderAuditHtml(params: {
               <th>Domain</th>
               <th>G-Rank</th>
               <th>Mobile PSI</th>
+              <th>OPR (Ref)</th>
               <th>Sec</th>
               <th>DMARC</th>
               <th>Schema</th>
@@ -461,7 +469,7 @@ export function renderAuditHtml(params: {
     </div>
 
     <div class="page-footer">
-      <span>AuditForge Local-First Engine &bull; ${esc(bundle.normalizedUrl)}</span>
+      <span>Magnify &bull; Website &amp; Search Visibility Audit &bull; ${esc(bundle.normalizedUrl)}</span>
       <span>Page 1 of 2</span>
     </div>
   </section>
@@ -508,7 +516,7 @@ export function renderAuditHtml(params: {
     </div>
 
     <div class="page-footer">
-      <span><strong>Data Transparency:</strong> ${esc(unavailableText)}</span>
+      <span><strong>Magnify Data Transparency:</strong> ${esc(unavailableText)}</span>
       <span style="white-space: nowrap;">Page 2 of 2</span>
     </div>
   </section>

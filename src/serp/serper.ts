@@ -2,9 +2,13 @@ import { parse } from "tldts";
 import type { ModuleResult } from "../types/audit.js";
 import { TTL_48H_MS } from "../utils/cache.js";
 import { fetchWithTimeout, makeModuleResult, runWithCacheAndIsolation } from "../utils/http.js";
+import { recordApiUsage } from "../utils/usage-tracker.js";
 import type {
+  SerpKnowledgeGraph,
   SerpLocalPackEntry,
   SerpOrganicEntry,
+  SerpPaidAdEntry,
+  SerpPeopleAlsoAskItem,
   SerpProvider,
   SerpSearchParams,
   SerpSearchResponse,
@@ -28,9 +32,45 @@ interface SerperPlaceItem {
   ratingCount?: number;
 }
 
+interface SerperKnowledgeGraph {
+  title?: string;
+  type?: string;
+  description?: string;
+  rating?: number;
+  ratingCount?: number;
+  website?: string;
+  phone?: string;
+  address?: string;
+  hours?: string;
+  attributes?: Record<string, unknown>;
+}
+
+interface SerperPaaItem {
+  question?: string;
+  snippet?: string;
+}
+
+interface SerperRelatedItem {
+  query?: string;
+}
+
+interface SerperAdItem {
+  position?: number;
+  title?: string;
+  link?: string;
+  displayLink?: string;
+  snippet?: string;
+  description?: string;
+}
+
 interface SerperPayload {
   organic?: SerperOrganicItem[];
   places?: SerperPlaceItem[];
+  knowledgeGraph?: SerperKnowledgeGraph;
+  peopleAlsoAsk?: SerperPaaItem[];
+  relatedSearches?: Array<SerperRelatedItem | string>;
+  ads?: SerperAdItem[];
+  searchInformation?: { totalResults?: string | number };
 }
 
 function extractDomain(urlStr: string): string {
@@ -69,6 +109,65 @@ export function normalizeSerperResponse(
     reviews: typeof p.ratingCount === "number" ? p.ratingCount : undefined,
   }));
 
+  let knowledgeGraph: SerpKnowledgeGraph | undefined;
+  if (raw.knowledgeGraph && (raw.knowledgeGraph.title || raw.knowledgeGraph.website || raw.knowledgeGraph.description)) {
+    const kg = raw.knowledgeGraph;
+    knowledgeGraph = {
+      title: kg.title,
+      type: kg.type,
+      description: kg.description,
+      rating: typeof kg.rating === "number" ? kg.rating : undefined,
+      reviewCount: typeof kg.ratingCount === "number" ? kg.ratingCount : undefined,
+      website: kg.website,
+      phone: kg.phone,
+      address: kg.address,
+      hours: kg.hours,
+    };
+  }
+
+  const peopleAlsoAsk: SerpPeopleAlsoAskItem[] = [];
+  for (const item of raw.peopleAlsoAsk ?? []) {
+    if (item.question?.trim()) {
+      peopleAlsoAsk.push({
+        question: item.question.trim(),
+        snippet: item.snippet?.trim() || undefined,
+      });
+      if (peopleAlsoAsk.length >= 8) break;
+    }
+  }
+
+  const relatedSearches: string[] = [];
+  for (const item of raw.relatedSearches ?? []) {
+    const q = typeof item === "string" ? item : item.query;
+    if (q?.trim()) {
+      relatedSearches.push(q.trim());
+      if (relatedSearches.length >= 8) break;
+    }
+  }
+
+  const paidAds: SerpPaidAdEntry[] = [];
+  for (let i = 0; i < (raw.ads ?? []).length; i++) {
+    const ad = raw.ads![i]!;
+    const link = ad.link ?? ad.displayLink ?? "";
+    const domain = link.includes(".") ? extractDomain(link.startsWith("http") ? link : `https://${link}`) : "";
+    if (!ad.title && !domain) continue;
+    paidAds.push({
+      position: typeof ad.position === "number" ? ad.position : i + 1,
+      title: ad.title ?? domain,
+      domain,
+      displayUrl: ad.displayLink ?? ad.link,
+      description: ad.description ?? ad.snippet,
+    });
+  }
+
+  const rawTotal = raw.searchInformation?.totalResults;
+  const parsedTotal =
+    typeof rawTotal === "number"
+      ? rawTotal
+      : typeof rawTotal === "string" && /^\d+$/.test(rawTotal.replace(/,/g, ""))
+        ? Number(rawTotal.replace(/,/g, ""))
+        : null;
+
   return {
     engine: params.engine,
     query: params.query,
@@ -76,6 +175,11 @@ export function normalizeSerperResponse(
     location: params.location,
     organic,
     localPack,
+    ...(knowledgeGraph ? { knowledgeGraph } : {}),
+    ...(peopleAlsoAsk.length > 0 ? { peopleAlsoAsk } : {}),
+    ...(relatedSearches.length > 0 ? { relatedSearches } : {}),
+    ...(paidAds.length > 0 ? { paidAds } : {}),
+    ...(parsedTotal !== null ? { estimatedTotalResults: parsedTotal } : {}),
   };
 }
 
@@ -105,6 +209,7 @@ export class SerperSerpProvider implements SerpProvider {
           });
         }
 
+        await recordApiUsage("serperSerp", 1).catch(() => {});
         const res = await fetchWithTimeout(
           "https://google.serper.dev/search",
           {

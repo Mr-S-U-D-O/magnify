@@ -1,0 +1,57 @@
+name: Magnify Heavy Audit Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Magnify D1 Job ID to lease and execute"
+        required: true
+        type: string
+      job_type:
+        description: "Audit job type"
+        required: false
+        default: "full_deep_audit"
+        type: string
+
+jobs:
+  run-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout private repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Restore Playwright Chromium cache
+        uses: actions/cache@v4
+        id: playwright-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install chromium --with-deps
+
+      - name: Install Playwright system libs when cached
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      - name: Lease and execute Magnify audit job
+        env:
+          MAGNIFY_CONTROL_PLANE_URL: ${{ secrets.MAGNIFY_CONTROL_PLANE_URL }}
+          RUNNER_CALLBACK_SECRET: ${{ secrets.RUNNER_CALLBACK_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_PAGESPEED_API_KEY: ${{ secrets.GOOGLE_PAGESPEED_API_KEY }}
+          BRIGHTDATA_API_KEY: ${{ secrets.BRIGHTDATA_API_KEY }}
+          BRIGHTDATA_SERP_ZONE: ${{ secrets.BRIGHTDATA_SERP_ZONE }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+        run: npx tsx src/runner/execute-job.ts --job-id "${{ inputs.job_id }}"

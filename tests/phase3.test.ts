@@ -206,6 +206,10 @@ function buildMockFullReport(): FullAuditReport {
     stage2: {
       query: {
         query: "plumber Johannesburg",
+        primaryQuery: "plumber Johannesburg",
+        queriesUsed: ["plumber Johannesburg"],
+        businessScope: "local",
+        requestedScope: "auto",
         country: "za",
         city: "Johannesburg",
         source: "user",

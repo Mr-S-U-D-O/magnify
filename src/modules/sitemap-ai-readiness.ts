@@ -22,6 +22,8 @@ const MAX_XML_BYTES = 2 * 1024 * 1024; // 2MB
 const xmlParser = new XMLParser({
   ignoreAttributes: true,
   removeNSPrefix: true,
+  // Disable XML entity expansion (XXE / billion-laughs defense)
+  processEntities: false,
 });
 
 function parseRobotsTxt(content: string): {
@@ -104,7 +106,7 @@ async function fetchXmlText(url: string, deadlineMs: number): Promise<string | n
 
   const res = await fetchWithTimeout(
     url,
-    { headers: { "User-Agent": "AuditForge/0.1 (+sitemap-checker)" } },
+    { headers: { "User-Agent": "Magnify/2.0 (+sitemap-checker)" } },
     Math.min(PER_FETCH_TIMEOUT_MS, remaining),
   );
   if (!res.ok) return null;

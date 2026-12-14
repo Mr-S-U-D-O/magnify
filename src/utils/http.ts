@@ -1,19 +1,48 @@
+/**
+ * Shared HTTP timeout, SSRF redirect verification, secret redaction, and
+ * `ModuleResult<T>` cache-isolation wrapper for all Stage 1–2 collectors.
+ */
 import type { ModuleResult, ModuleStatus } from "../types/audit.js";
 import { getCached, setCached } from "./cache.js";
+import { assertSafePublicUrl, assertSafeResolvedUrl } from "./url.js";
 
-export interface FetchTimeoutResult {
-  response: Response;
+const SECRET_ENV_KEYS = [
+  "GOOGLE_PAGESPEED_API_KEY",
+  "GEMINI_API_KEY",
+  "OPEN_PAGERANK_API_KEY",
+  "BRIGHTDATA_API_KEY",
+  "SERPER_API_KEY",
+];
+
+/**
+ * Scrubs API keys, Bearer tokens, and query-string `key=...` parameters from
+ * error strings before they are logged, cached, or serialized into JSON reports.
+ */
+export function redactSecrets(text: string): string {
+  let scrubbed = text
+    .replace(/([?&]key=)[^&\s"']+/gi, "$1[REDACTED]")
+    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1[REDACTED]")
+    .replace(/(API-OPR[:=]\s*)[^\s"']+/gi, "$1[REDACTED]");
+
+  for (const envName of SECRET_ENV_KEYS) {
+    const val = process.env[envName]?.trim().replace(/^["']|["']$/g, "");
+    if (val && val.length >= 6 && scrubbed.includes(val)) {
+      scrubbed = scrubbed.split(val).join("[REDACTED]");
+    }
+  }
+  return scrubbed;
 }
 
 /**
- * Performs a fetch with an explicit AbortController timeout.
- * Distinguishes AbortError timeouts from network errors.
+ * Performs a fetch with an explicit AbortController timeout and SSRF checks
+ * both before the request (including DNS-resolved IPs) and on the final redirected URL.
  */
 export async function fetchWithTimeout(
   url: string,
   init: RequestInit = {},
   timeoutMs: number,
 ): Promise<Response> {
+  await assertSafeResolvedUrl(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -22,6 +51,9 @@ export async function fetchWithTimeout(
       ...init,
       signal: controller.signal,
     });
+    if (response.url) {
+      assertSafePublicUrl(response.url);
+    }
     return response;
   } finally {
     clearTimeout(timer);
@@ -53,14 +85,14 @@ export function makeModuleResult<T>(
     result.httpStatus = extra.httpStatus;
   }
   if (extra?.reason !== undefined) {
-    result.reason = extra.reason;
+    result.reason = redactSecrets(extra.reason);
   }
   return result;
 }
 
 /**
- * Wraps any Stage 1 collector with cache lookup, atomic cache write on `ok` or `insufficient_data`,
- * and guaranteed exception/timeout isolation so no module ever throws.
+ * Wraps any Stage 1/2 collector with cache lookup, atomic cache write on `ok` or
+ * `insufficient_data`, and guaranteed exception/timeout isolation.
  */
 export async function runWithCacheAndIsolation<T>(
   source: string,
@@ -85,14 +117,14 @@ export async function runWithCacheAndIsolation<T>(
   try {
     const fresh = await runner(startedAtMs);
     if (fresh.status === "ok" || fresh.status === "insufficient_data") {
-      await setCached(source, cacheKey, fresh).catch(() => {
-        // Cache write failures should never break an audit
-      });
+      await setCached(source, cacheKey, fresh).catch(() => {});
     }
     return fresh;
   } catch (err) {
     const status: ModuleStatus = isAbortError(err) ? "timeout" : "error";
-    const reason = err instanceof Error ? err.message : String(err);
-    return makeModuleResult<T>(source, status, null, startedAtMs, { reason });
+    const rawReason = err instanceof Error ? err.message : String(err);
+    return makeModuleResult<T>(source, status, null, startedAtMs, {
+      reason: redactSecrets(rawReason),
+    });
   }
 }

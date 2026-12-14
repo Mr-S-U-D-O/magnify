@@ -1,18 +1,31 @@
 {
-  "name": "auditforge",
-  "version": "0.1.0",
-  "description": "Local-first $0/month SEO, Speed, Infrastructure, AI-Search & Competitor Visibility audit engine",
+  "name": "magnify",
+  "version": "2.0.0",
+  "description": "Magnify — Local-first $0/month SEO, Speed, Infrastructure, AI-Search & Competitor Visibility audit engine",
   "type": "module",
   "private": true,
   "scripts": {
     "audit": "tsx src/cli.ts",
+    "ui": "tsx src/server/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run --hookTimeout=30000",
+    "worker:poll": "tsx src/runner/poll-local.ts",
+    "worker:types": "wrangler types",
+    "worker:dev": "wrangler dev",
+    "worker:deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply magnify-outreach-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply magnify-outreach-db --remote",
+    "preflight": "tsx scripts/preflight-check.ts"
   },
   "dependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@hono/node-server": "^2.1.11",
+    "@hono/zod-validator": "^0.9.1",
     "dotenv": "^16.4.7",
     "fast-xml-parser": "^4.5.0",
+    "hono": "^5.0.2",
     "p-limit": "^6.2.0",
+    "papaparse": "^5.7.1",
     "playwright": "^1.50.0",
     "tldts": "^7.0.0",
     "tsx": "^4.19.3",
@@ -20,6 +33,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.13.0",
+    "@types/papaparse": "^5.5.3",
     "typescript": "^5.7.3",
     "vitest": "^3.0.7"
   }

@@ -1,8 +1,63 @@
+import { cleanBrandDisplayName } from "../modules/ux-cro-brand.js";
 import type { FullAuditReport } from "../orchestrator/full-audit.js";
-import type { ModuleStatus } from "../types/audit.js";
-import type { VerifiedEvidenceBundle } from "./types.js";
+import type { ModuleStatus, SpeedCulprit } from "../types/audit.js";
+import type { FormattedSpeedCulprit, VerifiedEvidenceBundle } from "./types.js";
 
 const ENTITY_SCHEMAS = new Set(["LocalBusiness", "Organization", "ProfessionalService"]);
+
+/**
+ * Formats raw bytes into human-readable KB / MB (e.g., "37 KB", "1.4 MB").
+ */
+export function formatBytesHuman(bytes: number | null | undefined): string | null {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return null;
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/**
+ * Formats raw milliseconds into ms or s (e.g., "1.8s" if >= 1000ms, "850ms" otherwise).
+ */
+export function formatMsHuman(ms: number | null | undefined): string | null {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return null;
+  if (ms >= 1000) {
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
+  return `${Math.round(ms)}ms`;
+}
+
+/**
+ * Trims long asset URLs to a concise pathname (strips origin + query strings like `?ver=2.2.4`,
+ * keeping the last 2–3 path segments e.g. `pagelayer/css/combined.css`).
+ */
+export function cleanAssetPath(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    if (segments.length === 0) return parsed.hostname;
+    return segments.slice(-3).join("/");
+  } catch {
+    const withoutQuery = trimmed.split("?")[0]?.split("#")[0] ?? trimmed;
+    const segments = withoutQuery.split("/").filter(Boolean);
+    return segments.slice(-3).join("/") || withoutQuery;
+  }
+}
+
+export function formatSpeedCulprit(c: SpeedCulprit): FormattedSpeedCulprit {
+  return {
+    auditId: c.auditId,
+    title: c.title,
+    topAsset: cleanAssetPath(c.topAsset),
+    overallSavingsMs: c.overallSavingsMs,
+    savingsFormatted: formatMsHuman(c.overallSavingsMs),
+    wastedBytes: c.wastedBytes,
+    wastedFormatted: formatBytesHuman(c.wastedBytes),
+  };
+}
 
 function friendlyLabel(source: string, status: ModuleStatus, reason?: string): string {
   switch (source) {
@@ -46,7 +101,7 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
   const unavailableSignals: VerifiedEvidenceBundle["unavailableSignals"] = [];
 
   for (const mod of Object.values(m)) {
-    if (mod.status !== "ok") {
+    if (mod && mod.status !== "ok") {
       unavailableSignals.push({
         source: mod.source,
         status: mod.status,
@@ -75,6 +130,7 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
   const dns = m.dnsHygiene.status === "ok" ? m.dnsHygiene.data : null;
   const mdn = m.mdnObservatory.status === "ok" ? m.mdnObservatory.data : null;
   const sm = m.sitemapAiReadiness.status === "ok" ? m.sitemapAiReadiness.data : null;
+  const opr = m.openPageRank.status === "ok" ? m.openPageRank.data : null;
   const rdap = m.rdap.status === "ok" ? m.rdap.data : null;
   const crt = m.crtSubdomains.status === "ok" ? m.crtSubdomains.data : null;
 
@@ -111,7 +167,7 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
               desktopPerformance: psi.desktop?.scores.performance ?? null,
               mobileLcpDisplay: psi.mobile?.vitals.lcpDisplay ?? null,
               mobileCls: psi.mobile?.vitals.cls ?? null,
-              topCulprits: (psi.mobile?.topCulprits ?? []).slice(0, 5),
+              topCulprits: (psi.mobile?.topCulprits ?? []).slice(0, 5).map(formatSpeedCulprit),
             },
           }
         : {}),
@@ -157,6 +213,17 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
         domainAgeYears: rdap?.domainAgeYears ?? null,
         notableSubdomains: crt?.notableSubdomains ?? [],
       },
+      ...(opr
+        ? {
+            authorityAndLinks: {
+              openPageRank: opr.pageRankDecimal,
+              referringDomainsLabel: "authority-weighted referring domains via Open Page Rank",
+              referringDomains: opr.referringDomains ?? null,
+              authorityTrend: opr.authorityTrend ?? "unknown",
+              delta12m: opr.delta12m ?? null,
+            },
+          }
+        : {}),
       serpAndCompetitors: {
         googleRank: report.stage2.selection.prospectRanks.googleRank,
         bingRank: report.stage2.selection.prospectRanks.bingRank,
@@ -169,5 +236,56 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
       },
     },
     unavailableSignals,
+    v3: (() => {
+      const domain = report.stage1.target.registrableDomain;
+      const ux = m.uxCroBrand?.status === "ok" ? m.uxCroBrand.data : null;
+      const vis = m.visualCapture?.status === "ok" ? m.visualCapture.data : null;
+      const crawl = m.multiPageCrawl?.status === "ok" ? m.multiPageCrawl.data : null;
+      const soc = m.socialActivity?.status === "ok" ? m.socialActivity.data : null;
+      const ads = m.paidAdSignals?.status === "ok" ? m.paidAdSignals.data : null;
+      const wb = m.waybackHistory?.status === "ok" ? m.waybackHistory.data : null;
+      const brandRep =
+        report.stage2.brandReputation?.status === "ok"
+          ? report.stage2.brandReputation.data
+          : null;
+
+      const rawTitleName = ux?.brandProfile.businessName ?? domain;
+      const cleanFromUx = cleanBrandDisplayName(rawTitleName, domain);
+      const gbpTitle =
+        brandRep?.prospectGbp.found && brandRep.prospectGbp.title
+          ? cleanBrandDisplayName(brandRep.prospectGbp.title, domain)
+          : null;
+      const clientDisplayName =
+        gbpTitle && gbpTitle.length >= 2 && gbpTitle.length <= cleanFromUx.length
+          ? gbpTitle
+          : cleanFromUx;
+
+      const quickWinOpp = report.decisionEngine?.opportunities.find(
+        (o) => o.quadrant === "quick_win",
+      ) ?? report.decisionEngine?.opportunities[0];
+      const outreachSnippets = report.decisionEngine
+        ? {
+            revenueLeakSummary:
+              ads?.adSpendLeakReason ??
+              report.decisionEngine.observableLeakChain ??
+              report.decisionEngine.archetype.summary,
+            quickWinFixTitle: quickWinOpp?.title ?? "Add DMARC email protection",
+          }
+        : undefined;
+
+      return {
+        clientDisplayName,
+        ...(ux ? { brandProfile: ux.brandProfile, croAudit: ux.croAudit, accessibilityViolations: ux.accessibility.totalViolations } : {}),
+        visualAnnotations: vis?.annotations ?? [],
+        ...(crawl ? { multiPageSummary: crawl.summary } : {}),
+        ...(brandRep ? { brandReputation: brandRep } : {}),
+        ...(soc ? { socialActivity: soc } : {}),
+        ...(ads ? { paidAdSignals: ads } : {}),
+        ...(wb ? { waybackHistory: wb } : {}),
+        ...(report.v3HealthScore ? { v3HealthScore: report.v3HealthScore } : {}),
+        ...(report.decisionEngine ? { decisionEngine: report.decisionEngine } : {}),
+        ...(outreachSnippets ? { outreachSnippets } : {}),
+      };
+    })(),
   };
 }

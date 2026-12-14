@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import { parse } from "tldts";
+import { writeFileAtomic } from "../utils/cache.js";
 
 export type BlocklistRegion = "global" | "za" | "us" | "uk" | "au";
 
@@ -35,6 +38,14 @@ const GLOBAL_BLOCKLIST: Record<string, string> = {
   "bbb.org": "Business directory",
   "g2.com": "Software directory",
   "capterra.com": "Software directory",
+
+  // Healthcare & medical directories
+  "healthgrades.com": "Medical directory",
+  "zocdoc.com": "Medical booking directory",
+  "ratemds.com": "Medical review directory",
+  "webmd.com": "Medical portal/directory",
+  "practo.com": "Medical directory",
+  "whatclinic.com": "Medical clinic directory",
 
   // Broad marketplaces & trades lead-gen
   "amazon.com": "Marketplace",
@@ -89,6 +100,25 @@ const ZA_BLOCKLIST: Record<string, string> = {
   "trustedpros.co.za": "SA trades directory",
   "service.co.za": "SA lead marketplace",
   "rentuncle.co.za": "SA rental classifieds",
+  "medpages.info": "SA medical directory",
+  "medpages.co.za": "SA medical directory",
+  "recomed.co.za": "SA medical booking marketplace",
+  "contactdetails.co.za": "SA business directory",
+  "infobel.co.za": "SA business directory",
+  "tuugo.co.za": "SA business directory",
+  "yalwa.co.za": "SA classifieds/directory",
+  "za.kompass.com": "SA B2B directory",
+  "findit.co.za": "SA business directory",
+  "ezsearch.co.za": "SA business directory",
+  "sa-yellow.co.za": "SA business directory",
+  "localdirectory.co.za": "SA business directory",
+  "africanadvice.com": "Africa/SA business directory",
+  "sabc.co.za": "SA news/broadcaster",
+  "businesslive.co.za": "SA business news",
+  "olx.co.za": "SA classifieds",
+  "junkmail.co.za": "SA classifieds",
+  "bidorbuy.co.za": "SA marketplace",
+  "bobshop.co.za": "SA marketplace",
 };
 
 const US_BLOCKLIST: Record<string, string> = {
@@ -128,19 +158,103 @@ export interface ExclusionCheckResult {
   reason?: string;
 }
 
+function getCustomBlocklistPath(overridePath?: string): string {
+  if (overridePath) return overridePath;
+  if (process.env["CUSTOM_BLOCKLIST_PATH"]) {
+    return path.resolve(process.cwd(), process.env["CUSTOM_BLOCKLIST_PATH"]);
+  }
+  return path.resolve(process.cwd(), "data", "custom-blocklist.json");
+}
+
+function normalizeRegistrable(rawDomain: string): string {
+  const cleaned = rawDomain.trim().toLowerCase();
+  if (!cleaned) return "";
+  try {
+    const withScheme = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+    const host = new URL(withScheme).hostname.toLowerCase();
+    return parse(host).domain ?? host;
+  } catch {
+    return parse(cleaned).domain ?? cleaned;
+  }
+}
+
+export function listCustomBlockedDomains(customPath?: string): string[] {
+  const filePath = getCustomBlocklistPath(customPath);
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return Array.from(
+      new Set(
+        arr
+          .filter((item): item is string => typeof item === "string")
+          .map((d) => normalizeRegistrable(d))
+          .filter(Boolean),
+      ),
+    ).sort();
+  } catch {
+    return [];
+  }
+}
+
+// Serialize concurrent writes to custom-blocklist.json so rapid UI clicks cannot race
+let blocklistWriteQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueBlocklistWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const next = blocklistWriteQueue.then(fn, fn);
+  blocklistWriteQueue = next.catch(() => {});
+  return next;
+}
+
+export async function addCustomBlockedDomain(
+  rawDomain: string,
+  customPath?: string,
+): Promise<string[]> {
+  const dom = normalizeRegistrable(rawDomain);
+  if (!dom) throw new Error(`Invalid domain to block: "${rawDomain}"`);
+  return enqueueBlocklistWrite(async () => {
+    const filePath = getCustomBlocklistPath(customPath);
+    const current = new Set(listCustomBlockedDomains(filePath));
+    current.add(dom);
+    const updated = Array.from(current).sort();
+    await writeFileAtomic(filePath, JSON.stringify(updated, null, 2));
+    return updated;
+  });
+}
+
+export async function removeCustomBlockedDomain(
+  rawDomain: string,
+  customPath?: string,
+): Promise<string[]> {
+  const dom = normalizeRegistrable(rawDomain);
+  return enqueueBlocklistWrite(async () => {
+    const filePath = getCustomBlocklistPath(customPath);
+    const current = new Set(listCustomBlockedDomains(filePath));
+    current.delete(dom);
+    const updated = Array.from(current).sort();
+    await writeFileAtomic(filePath, JSON.stringify(updated, null, 2));
+    return updated;
+  });
+}
+
 /**
  * Checks whether a domain belongs to a directory, social platform, marketplace,
- * or government/educational TLD so it is excluded from direct business competitors.
+ * government/educational TLD, or user custom blocklist (`./data/custom-blocklist.json`).
  */
 export function isExcludedCompetitorDomain(
   rawDomain: string,
   regions: string[] = ["global", "za"],
+  customPath?: string,
 ): ExclusionCheckResult {
-  const cleaned = rawDomain.trim().toLowerCase();
-  if (!cleaned) return { excluded: true, reason: "Empty domain" };
+  const registrable = normalizeRegistrable(rawDomain);
+  if (!registrable) return { excluded: true, reason: "Empty domain" };
 
-  const parsed = parse(cleaned);
-  const registrable = parsed.domain ?? cleaned;
+  // Check custom blocklist first
+  const customList = listCustomBlockedDomains(customPath);
+  if (customList.includes(registrable)) {
+    return { excluded: true, reason: `User custom blocklist (${registrable})` };
+  }
 
   // Check government / educational TLDs (e.g., .gov, .gov.za, .ac.za, .edu)
   const parts = registrable.split(".");

@@ -330,6 +330,105 @@ async function clearPinsOnPage(page: Page): Promise<void> {
     .catch(() => {});
 }
 
+async function preparePageForVisualScreenshot(page: Page): Promise<void> {
+  // 1. Let full load + initial subresources settle (non-fatal on slow streaming trackers)
+  await page.waitForLoadState("load", { timeout: 4_500 }).catch(() => {});
+  await page.waitForLoadState("networkidle", { timeout: 2_500 }).catch(() => {});
+
+  // 2. Trigger scroll-activated lazy loaders / Divi / Elementor / AOS observers, then return to top
+  await page
+    .evaluate(async () => {
+      window.scrollTo(0, 360);
+      await new Promise((r) => setTimeout(r, 180));
+      window.scrollTo(0, 0);
+
+      // Promote lazy-loaded images into eager src
+      for (const img of Array.from(document.querySelectorAll("img"))) {
+        const lazySrc =
+          img.getAttribute("data-src") ||
+          img.getAttribute("data-lazy-src") ||
+          img.getAttribute("data-original") ||
+          img.getAttribute("data-srcset");
+        if (lazySrc && (!img.getAttribute("src") || img.src.startsWith("data:image/"))) {
+          if (img.getAttribute("data-srcset") && !img.getAttribute("data-src")) {
+            img.setAttribute("srcset", lazySrc);
+          } else {
+            img.setAttribute("src", lazySrc);
+          }
+        }
+        img.loading = "eager";
+      }
+
+      // Remove full-screen preloader / splash curtains covering >=75% of the viewport
+      // Never hide html/body or structural containers holding main/header/nav/h1
+      const vw = window.innerWidth || 1440;
+      const vh = window.innerHeight || 900;
+      const preloaderSelectors =
+        '#preloader, .preloader, .page-loader, .loader-wrapper, .loader-wrap, .et-fb-preloader';
+      for (const el of Array.from(document.querySelectorAll(preloaderSelectors)) as HTMLElement[]) {
+        if (el.tagName === "BODY" || el.tagName === "HTML") continue;
+        if (el.querySelector("main, header, nav, h1, footer")) continue;
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        const z = Number.parseInt(style.zIndex || "0", 10);
+        if (
+          (style.position === "fixed" || style.position === "absolute") &&
+          (Number.isNaN(z) || z >= 10) &&
+          rect.width >= vw * 0.75 &&
+          rect.height >= vh * 0.75
+        ) {
+          el.style.setProperty("display", "none", "important");
+          el.style.setProperty("opacity", "0", "important");
+          el.style.setProperty("visibility", "hidden", "important");
+        }
+      }
+
+      // Un-hide WordPress / Divi / Elementor / AOS / WPBakery scroll-reveal elements stuck at opacity:0
+      if (!document.getElementById("__magnify_unhide_anim")) {
+        const st = document.createElement("style");
+        st.id = "__magnify_unhide_anim";
+        st.textContent = `
+          .et_animated, .et-waypoint, .elementor-invisible, [data-aos], .wow,
+          .wpb_animate_when_almost_visible, .vc_custom_heading, .et_pb_module {
+            opacity: 1 !important;
+            visibility: visible !important;
+            animation-play-state: paused !important;
+          }
+        `;
+        document.head.appendChild(st);
+      }
+
+      // Wait briefly for web fonts & above-the-fold images to decode
+      if (document.fonts && document.fonts.ready) {
+        await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 900))]);
+      }
+      const pendingImgs = Array.from(document.querySelectorAll("img"))
+        .filter((img) => {
+          const r = img.getBoundingClientRect();
+          return r.bottom > 0 && r.top < vh && !img.complete;
+        })
+        .slice(0, 8);
+      if (pendingImgs.length > 0) {
+        await Promise.race([
+          Promise.all(
+            pendingImgs.map(
+              (img) =>
+                new Promise<void>((res) => {
+                  img.addEventListener("load", () => res(), { once: true });
+                  img.addEventListener("error", () => res(), { once: true });
+                }),
+            ),
+          ),
+          new Promise((r) => setTimeout(r, 1_400)),
+        ]);
+      }
+    })
+    .catch(() => {});
+
+  await dismissCookieBannersSafely(page);
+  await page.waitForTimeout(250);
+}
+
 export async function captureVisualsOnPage(
   page: Page,
   target: NormalizedTarget,
@@ -339,12 +438,9 @@ export async function captureVisualsOnPage(
   const assetsDir = resolveAssetsDir(auditId, options.outputDir);
   await fs.mkdir(assetsDir, { recursive: true });
 
-  await dismissCookieBannersSafely(page);
-
   // 1. Clean Desktop Hero (1440x900)
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
-  await page.waitForTimeout(200);
+  await preparePageForVisualScreenshot(page);
   const desktopHero = await saveCompressedJpeg(page, path.join(assetsDir, "desktop-hero.jpg"));
 
   // 2. Build deterministic pins
@@ -377,19 +473,25 @@ export async function captureVisualsOnPage(
     if (crops.length >= 2) break;
     if (!item.box || item.box.width < 40 || item.box.height < 24) continue;
     const pad = 16;
-    const x = Math.max(0, item.box.x - pad);
-    const y = Math.max(0, item.box.y - pad);
-    const width = Math.min(1440 - x, Math.max(120, item.box.width + pad * 2));
-    const height = Math.min(900 - y, Math.max(80, Math.min(360, item.box.height + pad * 2)));
+    const x = Math.max(0, Math.round(item.box.x - pad));
+    const y = Math.max(0, Math.round(item.box.y - pad));
+    if (x >= 1400 || y >= 860) continue;
+    const width = Math.min(1440 - x, Math.max(120, Math.round(item.box.width + pad * 2)));
+    const height = Math.min(900 - y, Math.max(40, Math.min(360, Math.round(item.box.height + pad * 2))));
+    if (width < 40 || height < 24) continue;
     const cropFilename = `crop-${crops.length + 1}.jpg`;
-    const cropAsset = await saveCompressedJpeg(page, path.join(assetsDir, cropFilename), {
-      x,
-      y,
-      width,
-      height,
-    });
-    crops.push(cropAsset);
-    cropMap.set(item.pinNumber, cropFilename);
+    try {
+      const cropAsset = await saveCompressedJpeg(page, path.join(assetsDir, cropFilename), {
+        x,
+        y,
+        width,
+        height,
+      });
+      crops.push(cropAsset);
+      cropMap.set(item.pinNumber, cropFilename);
+    } catch {
+      // Non-fatal if an off-canvas element cannot be clipped
+    }
   }
 
   // 3. Clean Mobile Hero (390x844) + Mobile Annotated
@@ -500,8 +602,7 @@ export async function saveCompetitor1ScreenshotsFromPage(
     const assetsDir = resolveAssetsDir(auditId, outputDir);
     await fs.mkdir(assetsDir, { recursive: true });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
-    await dismissCookieBannersSafely(page);
+    await preparePageForVisualScreenshot(page);
     const competitor1Desktop = await saveCompressedJpeg(
       page,
       path.join(assetsDir, "competitor1-desktop.jpg"),

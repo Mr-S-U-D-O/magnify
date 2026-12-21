@@ -8,10 +8,11 @@ export class InvalidStateTransitionError extends Error {
 }
 
 const ALLOWED_TRANSITIONS: Record<LeadLifecycleState, LeadLifecycleState[]> = {
-  new: ["queued_for_audit", "nurture"],
-  queued_for_audit: ["audited", "new"],
-  audited: ["ready_for_outreach", "nurture", "queued_for_audit"],
-  ready_for_outreach: ["in_sequence", "nurture", "meeting_booked"],
+  new: ["queued_for_audit", "rejected", "nurture"],
+  queued_for_audit: ["audited", "new", "rejected"],
+  rejected: ["queued_for_audit", "nurture"],
+  audited: ["ready_for_outreach", "nurture", "queued_for_audit", "rejected"],
+  ready_for_outreach: ["in_sequence", "nurture", "tally_submitted", "meeting_booked"],
   in_sequence: [
     "replied_positive",
     "replied_neutral",
@@ -19,14 +20,16 @@ const ALLOWED_TRANSITIONS: Record<LeadLifecycleState, LeadLifecycleState[]> = {
     "ready_for_outreach",
     "bounced",
     "unsubscribed",
+    "tally_submitted",
     "meeting_booked",
     "nurture",
   ],
-  replied_positive: ["meeting_booked", "proposal_sent", "nurture", "client_lost"],
-  replied_neutral: ["replied_positive", "replied_negative", "meeting_booked", "nurture"],
+  replied_positive: ["tally_submitted", "meeting_booked", "proposal_sent", "nurture", "client_lost"],
+  replied_neutral: ["replied_positive", "replied_negative", "tally_submitted", "meeting_booked", "nurture"],
   replied_negative: ["unsubscribed", "nurture"],
   bounced: ["ready_for_outreach", "nurture"],
   unsubscribed: [],
+  tally_submitted: ["meeting_booked", "proposal_sent", "client_won", "client_lost", "nurture"],
   meeting_booked: ["proposal_sent", "client_won", "client_lost", "nurture"],
   proposal_sent: ["client_won", "client_lost", "nurture"],
   client_won: ["nurture"],
@@ -64,16 +67,14 @@ export async function transitionLeadState(
     );
   }
 
-  // Guard 1: Entering ready_for_outreach requires Review Gate + >=1 deliverable contact + unsuppressed
+  // Guard 1: Entering ready_for_outreach requires a completed audit + >=1 deliverable contact + unsuppressed
   if (input.toState === "ready_for_outreach") {
     if (!lead.latestAuditId) {
       throw new InvalidStateTransitionError("Cannot mark ready_for_outreach without a completed audit.");
     }
     const audit = await ports.audits.getById(lead.latestAuditId);
-    if (!audit || !audit.reviewedByOperatorAt) {
-      throw new InvalidStateTransitionError(
-        "Audit must pass the Operator Review Gate (reviewedByOperatorAt) before outreach.",
-      );
+    if (!audit) {
+      throw new InvalidStateTransitionError("Cannot mark ready_for_outreach without a completed audit.");
     }
     const contacts = await ports.leads.listContacts(lead.id);
     const deliverable = contacts.filter(

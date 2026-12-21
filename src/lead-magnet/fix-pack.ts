@@ -8,6 +8,10 @@ export interface FixPackInput {
   commercialPaths?: string[];
   primaryOfferingSummary?: string | null;
   recommendedDmarcRecord?: string | null;
+  existingDmarcRecord?: string | null;
+  dmarcStatus?: string | null;
+  currentTitle?: string | null;
+  currentMetaDescription?: string | null;
 }
 
 export interface QuickWinFixPack {
@@ -16,47 +20,153 @@ export interface QuickWinFixPack {
   jsonLdSnippet: string;
   llmsTxt: string;
   metaTagsSnippet: string;
+  metaDiagnosis?: string;
+}
+
+function cleanOptionalText(val: string | null | undefined): string | null {
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed === "undefined" || trimmed === "null") return null;
+  return trimmed;
+}
+
+function safeOrigin(rawOrigin: string, cleanDomain: string): string {
+  try {
+    const parsed = new URL(rawOrigin);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.origin;
+    }
+  } catch {
+    // fallback below
+  }
+  return `https://${cleanDomain}`;
+}
+
+function safeHttpUrls(urls: string[] | undefined): string[] {
+  if (!Array.isArray(urls)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of urls) {
+    const cleaned = cleanOptionalText(raw);
+    if (!cleaned) continue;
+    try {
+      const parsed = new URL(cleaned);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && !seen.has(parsed.href)) {
+        seen.add(parsed.href);
+        out.push(parsed.href);
+      }
+    } catch {
+      // ignore invalid URLs
+    }
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+function escapeXmlText(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function escapeHtmlAttr(raw: string): string {
+  return escapeXmlText(raw).replace(/"/g, "&quot;");
+}
+
+function diagnoseTitleAndMeta(
+  currentTitle: string | null,
+  currentMeta: string | null,
+): string {
+  const issues: string[] = [];
+  if (!currentTitle) {
+    issues.push("Homepage title tag is missing");
+  } else if (currentTitle.length < 30) {
+    issues.push(`Homepage title is short (${currentTitle.length} chars vs 50–60 target)`);
+  } else if (currentTitle.length > 60) {
+    issues.push(`Homepage title truncates in Google (${currentTitle.length} chars vs 60 max)`);
+  }
+
+  if (!currentMeta) {
+    issues.push("Meta description is missing");
+  } else if (currentMeta.length < 70) {
+    issues.push(`Meta description is brief (${currentMeta.length} chars vs 120–155 target)`);
+  } else if (currentMeta.length > 160) {
+    issues.push(`Meta description truncates in search snippets (${currentMeta.length} chars vs 155 max)`);
+  }
+
+  if (issues.length === 0) {
+    return "Homepage title and meta description lengths sit within Google's recommended display range";
+  }
+  return issues.join("; ");
 }
 
 export function buildQuickWinFixPack(input: FixPackInput): QuickWinFixPack {
-  const cleanName = input.businessName.trim() || input.domain;
-  const dmarcHost = `_dmarc.${input.domain}`;
-  const dmarcRecord =
-    input.recommendedDmarcRecord?.trim() ||
-    `v=DMARC1; p=none; rua=mailto:dmarc@${input.domain}; adkim=r; aspf=r`;
+  const cleanDomain = cleanOptionalText(input.domain) ?? "example.com";
+  const cleanName = cleanOptionalText(input.businessName) ?? cleanDomain;
+  const cleanPhone = cleanOptionalText(input.phone);
+  const cleanCity = cleanOptionalText(input.city);
+  const cleanSummary = cleanOptionalText(input.primaryOfferingSummary);
+  const cleanOrigin = safeOrigin(input.origin, cleanDomain);
+  const cleanSocials = safeHttpUrls(input.socialLinks);
+  const currentTitle = cleanOptionalText(input.currentTitle);
+  const currentMeta = cleanOptionalText(input.currentMetaDescription);
 
-  const schemaType = input.city ? "LocalBusiness" : "Organization";
+  const dmarcHost = `_dmarc.${cleanDomain}`;
+  const recDmarc = cleanOptionalText(input.recommendedDmarcRecord);
+  const existingDmarc = cleanOptionalText(input.existingDmarcRecord);
+  const dmarcRecord =
+    recDmarc ||
+    (existingDmarc && /v=DMARC1/i.test(existingDmarc) ? existingDmarc : null) ||
+    `v=DMARC1; p=none; rua=mailto:dmarc@${cleanDomain}; adkim=r; aspf=r`;
+
+  const schemaType = cleanCity ? "LocalBusiness" : "Organization";
   const schemaObj: Record<string, unknown> = {
     "@context": "https://schema.org",
     "@type": schemaType,
     name: cleanName,
-    url: input.origin,
-    ...(input.phone ? { telephone: input.phone } : {}),
-    ...(input.city ? { areaServed: input.city } : {}),
-    ...(input.socialLinks && input.socialLinks.length > 0 ? { sameAs: input.socialLinks.slice(0, 6) } : {}),
+    url: cleanOrigin,
+    ...(cleanSummary ? { description: cleanSummary } : {}),
+    ...(cleanPhone ? { telephone: cleanPhone } : {}),
+    ...(cleanCity ? { areaServed: cleanCity } : {}),
+    ...(cleanSocials.length > 0 ? { sameAs: cleanSocials } : {}),
   };
   const safeJson = JSON.stringify(schemaObj, null, 2).replace(/<\//g, "<\\/");
   const jsonLdSnippet = `<script type="application/ld+json">\n${safeJson}\n</script>`;
 
-  const paths = (input.commercialPaths ?? ["/", "/services", "/about", "/contact"]).slice(0, 8);
+  const rawPaths = Array.isArray(input.commercialPaths)
+    ? input.commercialPaths
+        .map((p) => cleanOptionalText(p))
+        .filter((p): p is string => Boolean(p))
+        .map((p) => (p.startsWith("/") ? p : `/${p}`))
+    : [];
+  const dedupedPaths = Array.from(new Set(rawPaths)).slice(0, 8);
+  const paths = dedupedPaths.length > 0 ? dedupedPaths : ["/", "/services", "/about", "/contact"];
+
   const llmsLines = [
     `# ${cleanName}`,
-    `> ${input.primaryOfferingSummary?.trim() || `${cleanName} (${input.domain})`}`,
+    `> ${cleanSummary || `${cleanName} (${cleanDomain})`}`,
     "",
     "## Key Pages",
-    ...paths.map((p) => {
-      const normalized = p.startsWith("/") ? p : `/${p}`;
-      return `- ${input.origin.replace(/\/+$/, "")}${normalized}`;
-    }),
+    ...paths.map((p) => `- ${cleanOrigin.replace(/\/+$/, "")}${p}`),
   ];
   const llmsTxt = llmsLines.join("\n");
 
-  const titleText = `${cleanName}${input.city ? ` | ${input.city}` : ""}`.slice(0, 60);
-  const descText = (
-    input.primaryOfferingSummary?.trim() ||
-    `${cleanName} — fast quotes, clear pricing, and direct contact${input.city ? ` in ${input.city}` : ""}.`
-  ).slice(0, 155);
-  const metaTagsSnippet = `<title>${titleText}</title>\n<meta name="description" content="${descText.replace(/"/g, "&quot;")}" />`;
+  const titleText = (
+    currentTitle && currentTitle.length >= 30 && currentTitle.length <= 60
+      ? currentTitle
+      : `${cleanName}${cleanCity ? ` | ${cleanCity}` : ""}`
+  ).slice(0, 60);
+
+  const descCandidate =
+    currentMeta && currentMeta.length >= 70 && currentMeta.length <= 160
+      ? currentMeta
+      : cleanSummary ||
+        `${cleanName} — fast quotes, clear pricing, and direct contact${cleanCity ? ` in ${cleanCity}` : ""}.`;
+  const descText = descCandidate.slice(0, 155);
+
+  const metaTagsSnippet = `<title>${escapeXmlText(titleText)}</title>\n<meta name="description" content="${escapeHtmlAttr(descText)}" />`;
+  const metaDiagnosis = diagnoseTitleAndMeta(currentTitle, currentMeta);
 
   return {
     dmarcHost,
@@ -64,5 +174,6 @@ export function buildQuickWinFixPack(input: FixPackInput): QuickWinFixPack {
     jsonLdSnippet,
     llmsTxt,
     metaTagsSnippet,
+    metaDiagnosis,
   };
 }

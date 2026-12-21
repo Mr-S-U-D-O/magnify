@@ -1,4 +1,5 @@
 import type { OAuthConnectionRecord, StoragePorts } from "../core/ports/repositories.js";
+import { newToken } from "../utils/id.js";
 import { decryptSecret, encryptSecret } from "./crypto-vault.js";
 
 /**
@@ -13,10 +14,32 @@ export const GMAIL_OAUTH_SCOPES = [
   "https://www.googleapis.com/auth/userinfo.email",
 ] as const;
 
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/**
+ * Generates an RFC 7636 PKCE `code_verifier` and S256 `code_challenge` using Web Crypto.
+ */
+export async function generatePkcePair(): Promise<{
+  codeVerifier: string;
+  codeChallenge: string;
+  method: "S256";
+}> {
+  const codeVerifier = newToken(64);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(codeVerifier));
+  const codeChallenge = toBase64Url(new Uint8Array(digest));
+  return { codeVerifier, codeChallenge, method: "S256" };
+}
+
 export function buildGmailOAuthStartUrl(params: {
   clientId: string;
   redirectUri: string;
   state: string;
+  codeChallenge?: string;
+  codeChallengeMethod?: "S256";
 }): string {
   const q = new URLSearchParams({
     client_id: params.clientId,
@@ -27,6 +50,10 @@ export function buildGmailOAuthStartUrl(params: {
     prompt: "consent",
     state: params.state,
   });
+  if (params.codeChallenge) {
+    q.set("code_challenge", params.codeChallenge);
+    q.set("code_challenge_method", params.codeChallengeMethod ?? "S256");
+  }
   return `https://accounts.google.com/o/oauth2/v2/auth?${q.toString()}`;
 }
 
@@ -35,6 +62,7 @@ export async function exchangeGmailOAuthCode(params: {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
+  codeVerifier?: string;
   fetchFn?: typeof fetch;
 }): Promise<{
   accessToken: string;
@@ -42,16 +70,21 @@ export async function exchangeGmailOAuthCode(params: {
   expiresInSec: number;
 }> {
   const fetchFn = params.fetchFn ?? globalThis.fetch;
+  const formParams: Record<string, string> = {
+    code: params.code,
+    client_id: params.clientId,
+    client_secret: params.clientSecret,
+    redirect_uri: params.redirectUri,
+    grant_type: "authorization_code",
+  };
+  if (params.codeVerifier) {
+    formParams["code_verifier"] = params.codeVerifier;
+  }
+
   const res = await fetchFn("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      code: params.code,
-      client_id: params.clientId,
-      client_secret: params.clientSecret,
-      redirect_uri: params.redirectUri,
-      grant_type: "authorization_code",
-    }).toString(),
+    body: new URLSearchParams(formParams).toString(),
   });
   const json = (await res.json()) as {
     access_token?: string;

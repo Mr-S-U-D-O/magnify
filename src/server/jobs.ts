@@ -7,6 +7,7 @@ import {
   runFullAudit,
   type AuditProgressEvent,
   type AuditStageKey,
+  type FullAuditReport,
 } from "../orchestrator/full-audit.js";
 import type { BusinessScope } from "../serp/types.js";
 import { writeFileAtomic } from "../utils/cache.js";
@@ -15,6 +16,9 @@ import { getOutputDir, saveAuditReport } from "./store.js";
 
 export interface AuditJobInput {
   url: string;
+  companyName?: string;
+  contactName?: string;
+  contactEmail?: string;
   keyword?: string;
   city?: string;
   country?: string;
@@ -100,7 +104,12 @@ export function subscribeToJob(jobId: string, fn: JobSubscriber): () => void {
 
 export function enqueueAuditJob(
   input: AuditJobInput,
-  options?: { batchId?: string; outputDir?: string; queueStatePath?: string },
+  options?: {
+    batchId?: string;
+    outputDir?: string;
+    queueStatePath?: string;
+    onJobCompleted?: (report: FullAuditReport, input: AuditJobInput) => Promise<void> | void;
+  },
 ): AuditJobState {
   const target = normalizeTargetUrl(input.url);
   const jobId = crypto.randomUUID().slice(0, 12);
@@ -113,7 +122,7 @@ export function enqueueAuditJob(
     domain: target.registrableDomain,
     status: "queued",
     stage: "queued",
-    message: "Queued for execution...",
+    message: "Queued for Full Audit...",
     elapsedSeconds: 0,
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -138,7 +147,7 @@ export function enqueueAuditJob(
       const report = await runFullAudit(target.normalizedUrl, {
         keyword: input.keyword,
         city: input.city,
-        country: input.country ?? "za",
+        country: input.country || "za",
         businessScope: input.businessScope ?? "auto",
         competitors: input.manualCompetitors,
         bypassCache: Boolean(input.noCache),
@@ -160,6 +169,11 @@ export function enqueueAuditJob(
       });
 
       await saveAuditReport(auditId, report, outDir);
+      if (options?.onJobCompleted) {
+        await Promise.resolve(options.onJobCompleted(report, input)).catch((err: unknown) => {
+          console.error("[Magnify CRM Sync ERROR]", err instanceof Error ? err.message : String(err));
+        });
+      }
 
       state.status = "completed";
       state.stage = "completed";
@@ -221,6 +235,9 @@ export function listActiveAndRecentJobs(nowMs: number = Date.now()): Array<
 
 export interface BatchQueueItem {
   url: string;
+  companyName?: string;
+  contactName?: string;
+  contactEmail?: string;
   keyword?: string;
   city?: string;
   country?: string;
@@ -312,7 +329,11 @@ async function updateBatchItemStatus(
 
 export function enqueueBatchJobs(
   leads: AuditJobInput[],
-  options?: { outputDir?: string; queueStatePath?: string },
+  options?: {
+    outputDir?: string;
+    queueStatePath?: string;
+    onJobCompleted?: (report: FullAuditReport, input: AuditJobInput) => Promise<void> | void;
+  },
 ): { batchId: string; jobs: AuditJobState[] } {
   const batchId = `batch-${Date.now().toString(36)}`;
   const created = leads.map((lead) =>
@@ -320,6 +341,7 @@ export function enqueueBatchJobs(
       batchId,
       outputDir: options?.outputDir,
       queueStatePath: options?.queueStatePath,
+      onJobCompleted: options?.onJobCompleted,
     }),
   );
 
@@ -330,9 +352,12 @@ export function enqueueBatchJobs(
     updatedAt: nowIso,
     items: leads.map((lead, idx) => ({
       url: lead.url,
+      ...(lead.companyName ? { companyName: lead.companyName } : {}),
+      ...(lead.contactName ? { contactName: lead.contactName } : {}),
+      ...(lead.contactEmail ? { contactEmail: lead.contactEmail } : {}),
       ...(lead.keyword ? { keyword: lead.keyword } : {}),
       ...(lead.city ? { city: lead.city } : {}),
-      country: lead.country ?? "za",
+      country: lead.country || "za",
       businessScope: lead.businessScope ?? "auto",
       ...(lead.leanSerpMode ? { leanSerpMode: true } : {}),
       status: "pending",
@@ -347,6 +372,7 @@ export function enqueueBatchJobs(
 export async function resumeBatchQueue(options?: {
   outputDir?: string;
   queueStatePath?: string;
+  onJobCompleted?: (report: FullAuditReport, input: AuditJobInput) => Promise<void> | void;
 }): Promise<{ batchId: string; jobs: AuditJobState[] } | null> {
   const state = await loadBatchQueueState(options?.queueStatePath);
   if (!state) return null;
@@ -357,9 +383,12 @@ export async function resumeBatchQueue(options?: {
     const job = enqueueAuditJob(
       {
         url: it.url,
+        companyName: it.companyName,
+        contactName: it.contactName,
+        contactEmail: it.contactEmail,
         keyword: it.keyword,
         city: it.city,
-        country: it.country,
+        country: it.country || "za",
         businessScope: it.businessScope,
         leanSerpMode: it.leanSerpMode,
       },
@@ -367,6 +396,7 @@ export async function resumeBatchQueue(options?: {
         batchId: state.batchId,
         outputDir: options?.outputDir,
         queueStatePath: options?.queueStatePath,
+        onJobCompleted: options?.onJobCompleted,
       },
     );
     it.status = "running";

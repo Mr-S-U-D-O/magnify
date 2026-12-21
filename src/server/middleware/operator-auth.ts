@@ -27,27 +27,22 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
   );
 }
 
-export async function createSessionCookieValue(
-  email: string,
-  secret: string,
-  ttlMs = SESSION_TTL_MS,
-): Promise<string> {
-  const payload = JSON.stringify({
-    email: email.trim().toLowerCase(),
-    exp: Date.now() + ttlMs,
-  });
-  const payloadB64 = toBase64Url(new TextEncoder().encode(payload));
+/**
+ * Signs an arbitrary JSON payload with HMAC-SHA256 (`<b64url>.<sig>`).
+ */
+export async function signHmacJson<T>(payload: T, secret: string): Promise<string> {
+  const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
   const key = await importHmacKey(secret);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payloadB64));
   return `${payloadB64}.${toBase64Url(new Uint8Array(sig))}`;
 }
 
-export async function verifySessionCookieValue(
-  cookieVal: string | undefined,
-  secret: string,
-): Promise<{ email: string; exp: number } | null> {
-  if (!cookieVal || !secret) return null;
-  const parts = cookieVal.split(".");
+/**
+ * Verifies an HMAC-SHA256 signed JSON token produced by `signHmacJson()`.
+ */
+export async function verifyHmacJson<T>(token: string | undefined, secret: string): Promise<T | null> {
+  if (!token || !secret) return null;
+  const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [payloadB64, sigB64] = parts as [string, string];
 
@@ -60,20 +55,38 @@ export async function verifySessionCookieValue(
       new TextEncoder().encode(payloadB64),
     );
     if (!valid) return null;
-    const parsed = JSON.parse(new TextDecoder().decode(fromBase64Url(payloadB64))) as {
-      email?: string;
-      exp?: number;
-    };
-    if (!parsed.email || typeof parsed.exp !== "number" || Date.now() > parsed.exp) {
-      return null;
-    }
-    return { email: parsed.email.toLowerCase(), exp: parsed.exp };
+    return JSON.parse(new TextDecoder().decode(fromBase64Url(payloadB64))) as T;
   } catch {
     return null;
   }
 }
 
-function parseCookies(header: string | undefined): Record<string, string> {
+export async function createSessionCookieValue(
+  email: string,
+  secret: string,
+  ttlMs = SESSION_TTL_MS,
+): Promise<string> {
+  return signHmacJson(
+    {
+      email: email.trim().toLowerCase(),
+      exp: Date.now() + ttlMs,
+    },
+    secret,
+  );
+}
+
+export async function verifySessionCookieValue(
+  cookieVal: string | undefined,
+  secret: string,
+): Promise<{ email: string; exp: number } | null> {
+  const parsed = await verifyHmacJson<{ email?: string; exp?: number }>(cookieVal, secret);
+  if (!parsed || !parsed.email || typeof parsed.exp !== "number" || Date.now() > parsed.exp) {
+    return null;
+  }
+  return { email: parsed.email.toLowerCase(), exp: parsed.exp };
+}
+
+export function parseCookies(header: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (!header) return out;
   for (const part of header.split(";")) {
@@ -82,6 +95,99 @@ function parseCookies(header: string | undefined): Record<string, string> {
     out[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
   }
   return out;
+}
+
+export function timingSafeEqualStrings(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function renderOperatorSignInHtml(): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Sign in — Magnify</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #F7F8FA;
+      color: #03192A;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background: #FFFFFF;
+      border: 1px solid rgba(3, 25, 42, 0.08);
+      border-radius: 16px;
+      padding: 32px 28px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      color: #03192A;
+      margin-bottom: 20px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      background: #FE8C08;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 20px;
+      font-weight: 600;
+      line-height: 1.3;
+    }
+    p {
+      margin: 0 0 24px;
+      font-size: 14px;
+      line-height: 1.5;
+      color: #475569;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      padding: 11px 16px;
+      border-radius: 10px;
+      background: #03192A;
+      color: #FFFFFF;
+      font-size: 14px;
+      font-weight: 500;
+      text-decoration: none;
+      transition: background 140ms ease;
+    }
+    .btn:hover { background: #0B2A45; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand"><span class="dot" aria-hidden="true"></span><span>Magnify</span></div>
+    <h1>Operator sign in</h1>
+    <p>Sign in with your authorized Google operator account to access the Magnify command center.</p>
+    <a class="btn" href="/auth/google/login">Sign in with Google</a>
+  </main>
+</body>
+</html>`;
 }
 
 const PUBLIC_PREFIXES = ["/t/o/", "/r/", "/unsubscribe/", "/auth/google/"];
@@ -96,7 +202,8 @@ export interface OperatorAuthConfig {
 
 export function createOperatorAuthMiddleware(config: OperatorAuthConfig): MiddlewareHandler {
   return async (c, next) => {
-    const pathname = new URL(c.req.url).pathname;
+    const reqUrl = new URL(c.req.url);
+    const pathname = reqUrl.pathname;
 
     if (
       PUBLIC_PREFIXES.some((p) => pathname.startsWith(p)) ||
@@ -105,11 +212,8 @@ export function createOperatorAuthMiddleware(config: OperatorAuthConfig): Middle
       return next();
     }
 
-    const reqUrl = new URL(c.req.url);
-    if (
-      config.allowLoopbackBypass &&
-      (reqUrl.hostname === "127.0.0.1" || reqUrl.hostname === "localhost")
-    ) {
+    const isLoopback = reqUrl.hostname === "127.0.0.1" || reqUrl.hostname === "localhost";
+    if (config.allowLoopbackBypass && isLoopback) {
       return next();
     }
 
@@ -119,6 +223,16 @@ export function createOperatorAuthMiddleware(config: OperatorAuthConfig): Middle
       config.getSessionSecret(c.env),
     );
     if (!session) {
+      const accept = c.req.header("accept") ?? "";
+      const isHtmlBrowserReq =
+        c.req.method.toUpperCase() === "GET" &&
+        !pathname.startsWith("/api/") &&
+        (pathname === "/" || accept.includes("text/html"));
+
+      if (!isLoopback && isHtmlBrowserReq) {
+        c.header("Cache-Control", "no-store");
+        return c.html(renderOperatorSignInHtml(), 401);
+      }
       return c.json({ error: "Authentication required" }, 401);
     }
 
@@ -128,6 +242,11 @@ export function createOperatorAuthMiddleware(config: OperatorAuthConfig): Middle
     }
 
     if (!SAFE_METHODS.has(c.req.method.toUpperCase())) {
+      const secFetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
+      if (secFetchSite === "cross-site") {
+        return c.json({ error: "Forbidden: cross-site request rejected" }, 403);
+      }
+
       const origin = c.req.header("origin");
       if (origin) {
         try {

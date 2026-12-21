@@ -1,5 +1,5 @@
 /**
- * Magnify V3.0 Audit Command Center — 6 Sub-Tab Renderers & Event Wiring.
+ * Magnify Audit Command Center — 7 Sub-Tab Renderers (Tabs 1-6 + Full Interactive Tab 7 Outreach Prep).
  * Included inside the main IIFE in `index.ts` so it shares `esc()`, `$()`, `showToast()`, and `activeAudit`.
  */
 export const DASHBOARD_AUDIT_TABS_JS = `
@@ -11,6 +11,41 @@ export const DASHBOARD_AUDIT_TABS_JS = `
     $('lb-img').src = src;
     $('lb-title').textContent = title || 'Screenshot Preview';
     $('dlg-lightbox').showModal();
+  }
+
+  function buildClientFixPackPreview(id, report) {
+    const s1 = report.stage1 || {};
+    const mods = s1.modules || {};
+    const domain = (s1.target && s1.target.registrableDomain) || id;
+    const origin = (s1.target && s1.target.origin) || ('https://' + domain);
+    const br = mods.browserRecon && mods.browserRecon.data;
+    const dns = mods.dnsHygiene && mods.dnsHygiene.data;
+    const bp = mods.uxCroBrand && mods.uxCroBrand.data && mods.uxCroBrand.data.brandProfile;
+    const s4 = report.stage4 || {};
+    const name = (s4.bundle && s4.bundle.v3 && s4.bundle.v3.clientDisplayName) || (bp && bp.businessName) || domain;
+    const dmarcRecord = (dns && (dns.recommendedDmarcRecord || dns.dmarcRecord)) || ('v=DMARC1; p=none; rua=mailto:dmarc@' + domain + '; adkim=r; aspf=r');
+    const jsonLd = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'Organization',
+      name,
+      url: origin,
+      ...(bp && bp.taglineOrDescription ? { description: bp.taglineOrDescription } : {}),
+    }, null, 2);
+    const paths = (br && Array.isArray(br.navLinks) && br.navLinks.length)
+      ? br.navLinks.slice(0, 6).map((n) => n.path || '/').filter(Boolean)
+      : ['/', '/services', '/about', '/contact'];
+    const llmsTxt = ['# ' + name, '> ' + ((bp && bp.primaryOfferingSummary) || name + ' (' + domain + ')'), '', '## Key Pages']
+      .concat(paths.map((p) => '- ' + origin.replace(/\\/+$/, '') + (p.startsWith('/') ? p : '/' + p)))
+      .join('\\n');
+    const titleVal = (br && br.title) || name;
+    const metaDesc = (br && br.metaDescription) || (name + ' — verified services and direct contact.');
+    return {
+      dmarcHost: '_dmarc.' + domain,
+      dmarcRecord,
+      jsonLdSnippet: '<script type="application/ld+json">\\n' + jsonLd + '\\n<' + '/script>',
+      llmsTxt,
+      metaTagsSnippet: '<title>' + titleVal.slice(0, 60) + '</title>\\n<meta name="description" content="' + metaDesc.slice(0, 155) + '" />',
+    };
   }
 
   function renderAuditTabContent(id, report) {
@@ -40,7 +75,7 @@ export const DASHBOARD_AUDIT_TABS_JS = `
       return '<div class="card" style="margin-bottom:20px">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">' +
           '<div><h3 style="font-size:16px">6-Pillar Digital Scorecard</h3>' +
-          (dec ? '<div style="font-size:13px;color:var(--text-secondary);margin-top:2px">Archetype: <strong>' + esc(dec.archetype.label) + '</strong> — ' + esc(dec.archetype.summary) + '</div>' : '') +
+          (dec ? '<div style="font-size:13px;color:var(--text-secondary);margin-top:2px">Archetype: <strong>' + esc(dec.archetype.label) + '</strong> — ' + esc(dec.archetype.summary || '') + '</div>' : '') +
           '</div>' +
           (v3Score ? '<span class="badge ' + scoreClass(v3Score.overallScore) + '">' + v3Score.overallScore + '/100 (' + esc(v3Score.confidence) + ')</span>' : '') +
         '</div>' +
@@ -65,10 +100,10 @@ export const DASHBOARD_AUDIT_TABS_JS = `
           opps.map((o) => {
             const qCls = o.quadrant === 'quick_win' ? 'badge-pass' : (o.quadrant === 'major_project' ? 'badge-warn' : 'badge-neutral');
             return '<tr>' +
-              '<td class="mono" style="white-space:nowrap">' + esc(o.roadmapPhase.replace(/_/g, ' ')) + '</td>' +
+              '<td class="mono" style="white-space:nowrap">' + esc((o.roadmapPhase || '').replace(/_/g, ' ')) + '</td>' +
               '<td style="font-weight:600">' + esc(o.title) + '</td>' +
-              '<td><span class="badge ' + qCls + '">' + esc(o.quadrant.replace(/_/g, ' ')) + '</span></td>' +
-              '<td class="num">' + o.impactScore + ' / ' + o.effortScore + '</td>' +
+              '<td><span class="badge ' + qCls + '">' + esc((o.quadrant || '').replace(/_/g, ' ')) + '</span></td>' +
+              '<td class="num">' + esc(o.impactScore) + ' / ' + esc(o.effortScore) + '</td>' +
               '<td style="font-size:12.5px;color:var(--text-secondary)">' + esc(o.evidence) + '</td>' +
             '</tr>';
           }).join('') +
@@ -115,11 +150,11 @@ export const DASHBOARD_AUDIT_TABS_JS = `
         (vis ? '<div style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start">' +
           '<div class="screenshot-frame" data-zoom-src="' + deskSrc + '" data-zoom-title="Desktop (1440x900)">' +
             '<img src="' + deskSrc + '" alt="Desktop capture" />' +
-            '<div style="padding:8px 12px;font-size:12px;color:var(--text-secondary);border-top:1px solid var(--border)">Desktop 1440×900 (click to zoom)</div>' +
+            '<div style="padding:8px 12px;font-size:12px;color:var(--text-secondary);border-top:1px solid var(--border)">Desktop 1440x900 (click to zoom)</div>' +
           '</div>' +
           '<div class="screenshot-frame" data-zoom-src="' + mobSrc + '" data-zoom-title="Mobile (390x844)">' +
             '<img src="' + mobSrc + '" alt="Mobile capture" />' +
-            '<div style="padding:8px 12px;font-size:12px;color:var(--text-secondary);border-top:1px solid var(--border)">Mobile 390×844 (click to zoom)</div>' +
+            '<div style="padding:8px 12px;font-size:12px;color:var(--text-secondary);border-top:1px solid var(--border)">Mobile 390x844 (click to zoom)</div>' +
           '</div>' +
         '</div>' : '<p style="color:var(--text-secondary)">Visual screenshots were skipped or unavailable for this audit.</p>') +
         (vis && vis.annotations && vis.annotations.length ? '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:14px">' +
@@ -153,7 +188,7 @@ export const DASHBOARD_AUDIT_TABS_JS = `
         '</div>' +
         '<div class="card">' +
           '<h3 style="font-size:16px;margin-bottom:12px">Usability &amp; Accessibility (@axe-core)</h3>' +
-          (ux ? '<div style="margin-bottom:10px"><span class="badge ' + (ux.accessibility.totalViolations === 0 ? 'badge-pass' : 'badge-warn') + '">' + ux.accessibility.totalViolations + ' WCAG 2.1 AA Violations</span> <span style="font-size:12.5px;color:var(--text-secondary);margin-left:8px">Critical: ' + ux.accessibility.criticalCount + ' • Serious: ' + ux.accessibility.seriousCount + '</span></div>' +
+          (ux ? '<div style="margin-bottom:10px"><span class="badge ' + (ux.accessibility.totalViolations === 0 ? 'badge-pass' : 'badge-warn') + '">' + ux.accessibility.totalViolations + ' WCAG 2.1 AA Violations</span> <span style="font-size:12.5px;color:var(--text-secondary);margin-left:8px">Critical: ' + ux.accessibility.criticalCount + ' · Serious: ' + ux.accessibility.seriousCount + '</span></div>' +
             (ux.accessibility.topViolations.length ? '<div class="table-wrap"><table><thead><tr><th>Rule</th><th>Impact</th><th>Nodes</th></tr></thead><tbody>' +
               ux.accessibility.topViolations.map((v) => '<tr><td class="mono">' + esc(v.id) + '</td><td>' + esc(v.impact) + '</td><td class="num">' + v.nodesCount + '</td></tr>').join('') +
             '</tbody></table></div>' : '<p style="color:var(--pass-fg);font-size:13px">Zero automated WCAG 2.1 AA violations detected.</p>')
@@ -164,7 +199,7 @@ export const DASHBOARD_AUDIT_TABS_JS = `
       '<div class="card">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">' +
           '<h3 style="font-size:16px">Multi-Page Deep Site Crawl</h3>' +
-          (crawl ? '<span class="badge badge-neutral">' + crawl.summary.pagesAudited + ' pages • ' + crawl.summary.brokenPagesCount + ' broken • ' + crawl.summary.thinContentPages.length + ' thin • ' + crawl.summary.totalImgsMissingAlt + ' missing alts</span>' : '') +
+          (crawl ? '<span class="badge badge-neutral">' + crawl.summary.pagesAudited + ' pages · ' + crawl.summary.brokenPagesCount + ' broken · ' + crawl.summary.thinContentPages.length + ' thin · ' + crawl.summary.totalImgsMissingAlt + ' missing alts</span>' : '') +
         '</div>' +
         (crawl && crawl.pagesCrawled.length ? '<div class="table-wrap"><table><thead><tr><th>Path</th><th>Status</th><th>Words</th><th>H1s</th><th>Missing Alts</th><th>OG Share Card</th></tr></thead><tbody>' +
           crawl.pagesCrawled.map((p) => '<tr><td class="mono">' + esc(p.path) + '</td><td><span class="badge ' + (p.statusCode >= 400 ? 'badge-fail' : 'badge-pass') + '">' + p.statusCode + '</span></td><td class="num">' + p.wordCount + '</td><td class="num">' + p.h1Count + '</td><td class="num">' + p.imgsMissingAlt + '</td><td>' + (p.hasOgTitle && p.hasOgImage ? 'Ready' : 'Incomplete') + '</td></tr>').join('') +
@@ -194,7 +229,7 @@ export const DASHBOARD_AUDIT_TABS_JS = `
         '<div class="card">' +
           '<h3 style="font-size:16px;margin-bottom:10px">Google Business Profile &amp; Reputation</h3>' +
           (br ? '<div>' +
-            '<div style="margin-bottom:8px">' + (br.prospectGbp.found ? '<span class="badge badge-pass">GBP Found: ' + esc(br.prospectGbp.rating || 'N/A') + '★ (' + esc(br.prospectGbp.reviewCount || 0) + ' reviews)</span>' : '<span class="badge badge-warn">No GBP / Knowledge Panel on Brand SERP</span>') + '</div>' +
+            '<div style="margin-bottom:8px">' + (br.prospectGbp.found ? '<span class="badge badge-pass">GBP Found: ' + esc(br.prospectGbp.rating || 'N/A') + ' rating (' + esc(br.prospectGbp.reviewCount || 0) + ' reviews)</span>' : '<span class="badge badge-warn">No GBP / Knowledge Panel on Brand SERP</span>') + '</div>' +
             '<div style="font-size:13px;color:var(--text-secondary);margin-bottom:6px">Brand #1 Ownership: <strong>' + (br.brandSerpOwnership.holdsRank1 ? 'Yes (#1)' : 'No (Rank ' + esc(br.brandSerpOwnership.prospectRank || 'N/A') + ')') + '</strong></div>' +
             '<div style="font-size:12.5px;color:var(--text-secondary)">3rd-Party Review Sites: ' + esc(br.thirdPartyReviewSites.map((r) => r.platform).join(', ') || 'None surfaced') + '</div>' +
           '</div>' : '<p style="color:var(--text-secondary)">Brand SERP telemetry unavailable.</p>') +
@@ -221,7 +256,7 @@ export const DASHBOARD_AUDIT_TABS_JS = `
             '<div><strong>CRM / Email:</strong> ' + esc(ads.crmAndEmail.join(', ') || 'None') + '</div>' +
             '<div><strong>Conversion:</strong> ' + esc(ads.conversionTools.join(', ') || 'None') + '</div>' +
             (ads.adSpendLeakWarning ? '<div class="badge badge-fail" style="white-space:normal;border-radius:7px;padding:8px">' + esc(ads.adSpendLeakReason) + '</div>' : '') +
-            '<div style="margin-top:6px"><a class="btn btn-sm" href="' + esc(ads.googleAdsTransparencyUrl) + '" target="_blank" rel="noopener noreferrer">Inspect Google Ads Transparency ↗</a></div>' +
+            '<div style="margin-top:6px"><a class="btn btn-sm" href="' + esc(ads.googleAdsTransparencyUrl) + '" target="_blank" rel="noopener noreferrer">Inspect Google Ads Transparency</a></div>' +
           '</div>' : '') +
         '</div>' +
         '<div class="card">' +
@@ -245,33 +280,62 @@ export const DASHBOARD_AUDIT_TABS_JS = `
       const log = s2.selection.serpCandidatesLog || [];
       const gaps = (s3.pageGapDiff && s3.pageGapDiff.gaps) ? s3.pageGapDiff.gaps : [];
 
-      return '<div class="card" style="margin-bottom:20px">' +
-        '<h3 style="font-size:16px;margin-bottom:12px">Side-by-Side Visual Showdown</h3>' +
-        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">' +
-          '<div class="screenshot-frame" data-zoom-src="/api/audits/' + encId + '/assets/desktop-hero.jpg" data-zoom-title="Your Site">' +
-            '<img src="/api/audits/' + encId + '/assets/desktop-hero.jpg" alt="Prospect hero" onerror="this.style.display=\\'none\\'" />' +
-            '<div style="padding:8px 12px;font-size:12.5px;border-top:1px solid var(--border)"><strong>Your Website:</strong> ' + esc(s1.target.registrableDomain) + '</div>' +
-          '</div>' +
-          '<div class="screenshot-frame" data-zoom-src="/api/audits/' + encId + '/assets/competitor1-desktop.jpg" data-zoom-title="Competitor #1">' +
-            '<img src="/api/audits/' + encId + '/assets/competitor1-desktop.jpg" alt="Competitor 1 hero" onerror="this.style.display=\\'none\\'" />' +
-            '<div style="padding:8px 12px;font-size:12.5px;border-top:1px solid var(--border)"><strong>Top Rival:</strong> ' + esc((comp1 && comp1.domain) || 'Unavailable') + '</div>' +
-          '</div>' +
-        '</div>' +
-      '</div>' +
+      const humanOpr = (d) => {
+        if (!d) return '—';
+        if (d.includes('insufficient_data')) return 'Unranked';
+        if (d.includes('skipped')) return 'Skipped';
+        if (d.includes('blocked')) return 'Blocked';
+        if (d.includes('timeout')) return 'Timed out';
+        if (d.includes('error')) return 'Unavailable';
+        return d;
+      };
+      const humanDmarc = (d) => {
+        if (!d) return '—';
+        if (d === 'enforced') return 'Enforced';
+        if (d === 'monitoring_only') return 'Monitor';
+        if (d === 'missing') return 'Missing';
+        if (d === 'invalid') return 'Invalid';
+        if (d.includes('insufficient_data')) return 'Low data';
+        return d;
+      };
+
+      const vis = mods.visualCapture && mods.visualCapture.data;
+      const hasShowdown = Boolean(vis || comp1);
+      const showdownHtml = hasShowdown
+        ? '<div class="card" style="margin-bottom:20px">' +
+            '<h3 style="font-size:16px;margin-bottom:12px">Side-by-Side Visual Showdown</h3>' +
+            '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">' +
+              (vis
+                ? '<div class="screenshot-frame" data-zoom-src="/api/audits/' + encId + '/assets/desktop-hero.jpg?t=' + Date.now() + '" data-zoom-title="Your Site">' +
+                    '<img src="/api/audits/' + encId + '/assets/desktop-hero.jpg?t=' + Date.now() + '" alt="Prospect hero" onerror="this.style.display=\\'none\\'" />' +
+                    '<div style="padding:8px 12px;font-size:12.5px;border-top:1px solid var(--border)"><strong>Your Website:</strong> ' + esc(s1.target.registrableDomain) + '</div>' +
+                  '</div>'
+                : '<div style="padding:16px;border:1px solid var(--border-hairline);border-radius:10px;color:var(--text-secondary);font-size:13px"><strong>Your Website:</strong> ' + esc(s1.target.registrableDomain) + '</div>') +
+              (comp1
+                ? '<div class="screenshot-frame" data-zoom-src="/api/audits/' + encId + '/assets/competitor1-desktop.jpg?t=' + Date.now() + '" data-zoom-title="Competitor #1">' +
+                    '<img src="/api/audits/' + encId + '/assets/competitor1-desktop.jpg?t=' + Date.now() + '" alt="Competitor 1 hero" onerror="this.style.display=\\'none\\'" />' +
+                    '<div style="padding:8px 12px;font-size:12.5px;border-top:1px solid var(--border)"><strong>Top Rival:</strong> ' + esc(comp1.domain) + '</div>' +
+                  '</div>'
+                : '<div style="padding:16px;border:1px solid var(--border-hairline);border-radius:10px;color:var(--text-secondary);font-size:13px">No verified competitor screenshot available.</div>') +
+            '</div>' +
+          '</div>'
+        : '';
+
+      return showdownHtml +
 
       '<div class="card" style="margin-bottom:20px">' +
         '<h3 style="font-size:16px;margin-bottom:12px">Verified Competitor Benchmark Matrix</h3>' +
-        '<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Google</th><th>Bing</th><th>Mobile Speed</th><th>OPR (Ref)</th><th>Sec</th><th>DMARC</th><th>Schema</th><th>Action</th></tr></thead><tbody>' +
+        '<div class="table-wrap"><table class="matrix-table"><thead><tr><th>Domain</th><th>Google</th><th>Bing</th><th>Mobile</th><th>OPR (Ref)</th><th>Sec</th><th>DMARC</th><th>Schema</th><th>Action</th></tr></thead><tbody>' +
           s3.matrix.map((r) => '<tr>' +
             '<td style="font-weight:600">' + esc(r.domain) + (r.role === 'prospect' ? ' <span class="badge badge-neutral">You</span>' : '') + '</td>' +
             '<td class="num">' + (r.googleRank != null ? '#' + r.googleRank : '—') + '</td>' +
             '<td class="num">' + (r.bingRank != null ? '#' + r.bingRank : '—') + '</td>' +
             '<td class="num">' + esc(r.mobilePerformance.display) + '</td>' +
-            '<td class="num">' + esc(r.openPageRank.display) + (r.referringDomains != null ? ' (' + r.referringDomains + ')' : '') + '</td>' +
+            '<td class="num">' + esc(humanOpr(r.openPageRank.display)) + (r.referringDomains != null ? ' (' + r.referringDomains + ')' : '') + '</td>' +
             '<td>' + esc(r.securityGrade.display) + '</td>' +
-            '<td>' + esc(r.dmarcStatus.display) + '</td>' +
+            '<td>' + esc(humanDmarc(r.dmarcStatus.display)) + '</td>' +
             '<td>' + esc(r.hasLocalOrOrgSchema.display) + '</td>' +
-            '<td>' + (r.role === 'competitor' ? '<button type="button" class="btn btn-sm" data-swap-open="' + esc(r.domain) + '">Swap / Block</button>' : '—') + '</td>' +
+            '<td>' + (r.role === 'competitor' ? '<button type="button" class="btn btn-sm" data-swap-open="' + esc(r.domain) + '">Swap</button>' : '—') + '</td>' +
           '</tr>').join('') +
         '</tbody></table></div>' +
         (backups.length ? '<div style="margin-top:10px;font-size:12.5px;color:var(--text-secondary)">Backup candidates: ' + backups.map((b) => '<span class="mono">' + esc(b.domain) + '</span>').join(', ') + '</div>' : '') +
@@ -342,28 +406,53 @@ export const DASHBOARD_AUDIT_TABS_JS = `
     }
 
     if (activeWorkspaceTab === 'outreach_prep') {
-      const domain = s1.target && s1.target.registrableDomain ? s1.target.registrableDomain : '';
       const slug = report.publicSlug || encodeURIComponent(id);
-      return '<div class="card">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px">' +
-          '<div>' +
-            '<h3 style="font-size:16px">Lead Magnet &amp; Outreach Prep</h3>' +
-            '<p style="font-size:13px;color:var(--text-secondary)">Verify the 1-click Fix Pack, ICP fit, and Approve Review Gate to unlock the public microsite &amp; Gmail draft sequence.</p>' +
+      const isLive = Boolean(report.micrositeEnabled);
+      const fixPack = buildClientFixPackPreview(id, report);
+
+      return '<div id="prep-root" style="display:flex;flex-direction:column;gap:18px">' +
+        '<div class="card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
+            '<div>' +
+              '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+                '<h2 style="font-size:16px">Lead Magnet &amp; Outreach Prep</h2>' +
+                (isLive
+                  ? '<span class="badge badge-pass">Microsite Live (/r/' + esc(slug) + ')</span>'
+                  : '<span class="badge badge-warn">Locked until Approved</span>') +
+              '</div>' +
+              '<p style="font-size:13px;color:var(--text-secondary);margin-top:4px">Review ICP signals, verify contacts, inspect the Quick-Win Fix Pack, approve the Review Gate, and enroll into a sequence.</p>' +
+            '</div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+              (isLive ? '<a class="btn btn-sm" href="/r/' + esc(slug) + '" target="_blank">Open Live Microsite</a>' : '') +
+              '<button type="button" class="btn btn-primary btn-sm" id="btn-approve-review-gate" data-approve-audit="' + esc(id) + '">' + (isLive ? 'Re-Approve Review Gate' : 'Approve Review Gate &amp; Publish /r/' + esc(slug)) + '</button>' +
+            '</div>' +
           '</div>' +
-          '<button type="button" class="btn btn-primary btn-sm" id="btn-approve-review-gate" data-approve-audit="' + esc(id) + '">Approve &amp; Schedule Sequence</button>' +
         '</div>' +
+
         '<div class="grid-2">' +
-          '<div style="padding:12px;background:var(--bg-subtle);border-radius:10px">' +
-            '<div style="font-weight:600;font-size:13.5px;margin-bottom:6px">Microsite &amp; Quick-Win Fix Pack</div>' +
-            '<div class="mono" style="font-size:12.5px;margin-bottom:8px">/r/' + esc(slug) + '</div>' +
-            '<a class="btn btn-sm" href="/r/' + esc(slug) + '" target="_blank">Preview Microsite ↗</a>' +
-          '</div>' +
-          '<div style="padding:12px;background:var(--bg-subtle);border-radius:10px">' +
-            '<div style="font-weight:600;font-size:13.5px;margin-bottom:6px">Target Domain &amp; Readiness</div>' +
-            '<div style="font-size:13px;color:var(--text-secondary)">Domain: <strong class="mono">' + esc(domain) + '</strong></div>' +
-            '<div style="font-size:13px;color:var(--text-secondary);margin-top:4px">Email 1–4 templates validate against all 16 variables before Gmail drafting.</div>' +
+          '<div class="card" id="prep-icp-host"><div style="font-size:13px;color:var(--text-muted)">Loading ICP fit &amp; pain signals...</div></div>' +
+          '<div class="card" id="prep-contacts-host"><div style="font-size:13px;color:var(--text-muted)">Loading discovered contacts...</div></div>' +
+        '</div>' +
+
+        '<div class="card" id="prep-fixpack-host">' +
+          '<h3 style="font-size:16px;margin-bottom:10px">Quick-Win Fix Pack Preview</h3>' +
+          '<div class="grid-2">' +
+            '<div>' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><strong style="font-size:13px">DMARC TXT (' + esc(fixPack.dmarcHost) + ')</strong><button type="button" class="btn btn-sm" data-copy-fix="dmarc">Copy</button></div>' +
+              '<pre class="code-block" id="fix-code-dmarc">' + esc(fixPack.dmarcRecord) + '</pre>' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 6px"><strong style="font-size:13px">llms.txt Starter</strong><button type="button" class="btn btn-sm" data-copy-fix="llms">Copy</button></div>' +
+              '<pre class="code-block" id="fix-code-llms">' + esc(fixPack.llmsTxt) + '</pre>' +
+            '</div>' +
+            '<div>' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><strong style="font-size:13px">Schema JSON-LD</strong><button type="button" class="btn btn-sm" data-copy-fix="jsonld">Copy</button></div>' +
+              '<pre class="code-block" id="fix-code-jsonld">' + esc(fixPack.jsonLdSnippet) + '</pre>' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 6px"><strong style="font-size:13px">Meta Tags</strong><button type="button" class="btn btn-sm" data-copy-fix="meta">Copy</button></div>' +
+              '<pre class="code-block" id="fix-code-meta">' + esc(fixPack.metaTagsSnippet) + '</pre>' +
+            '</div>' +
           '</div>' +
         '</div>' +
+
+        '<div class="card" id="prep-enroll-host"><div style="font-size:13px;color:var(--text-muted)">Loading sequence campaigns...</div></div>' +
       '</div>';
     }
 
@@ -381,14 +470,14 @@ export const DASHBOARD_AUDIT_TABS_JS = `
             '<button type="button" class="seg-btn ' + (activeProofDoc === 'brief' ? 'active' : '') + '" data-proof-doc="brief">Executive Brief (2 Pages)</button>' +
             '<button type="button" class="seg-btn ' + (activeProofDoc === 'dossier' ? 'active' : '') + '" data-proof-doc="dossier">Full Growth Dossier (8 Pages)</button>' +
           '</div>' +
-          (activeArt ? '<span class="badge ' + (activeArt.overflowWarnings.length ? 'badge-warn' : 'badge-pass') + '">' + activeArt.pageCount + ' pages • ' + activeArt.overflowWarnings.length + ' overflow</span>' : '') +
+          (activeArt ? '<span class="badge ' + (activeArt.overflowWarnings.length ? 'badge-warn' : 'badge-pass') + '">' + activeArt.pageCount + ' pages · ' + activeArt.overflowWarnings.length + ' overflow</span>' : '') +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
           '<button type="button" class="btn btn-sm" data-zoom="0.75">75%</button>' +
           '<button type="button" class="btn btn-sm" data-zoom="1">100%</button>' +
           '<button type="button" class="btn btn-sm" data-zoom="1.25">125%</button>' +
           '<button type="button" class="btn btn-sm" id="btn-proof-fs">Full Screen</button>' +
-          '<a class="btn btn-sm" href="' + inlinePdfUrl + '" target="_blank">Open PDF ↗</a>' +
+          '<a class="btn btn-sm" href="' + inlinePdfUrl + '" target="_blank">Open PDF</a>' +
           '<button type="button" class="btn btn-sm" id="btn-proof-print">Print</button>' +
           '<a class="btn btn-sm" href="/api/audits/' + encId + '/brief/pdf">Export Brief</a>' +
           '<a class="btn btn-sm" href="/api/audits/' + encId + '/dossier/pdf">Export Dossier</a>' +
@@ -396,7 +485,12 @@ export const DASHBOARD_AUDIT_TABS_JS = `
         '</div>' +
       '</div>' +
       '<div class="proof-desk" style="margin-top:12px">' +
-        '<iframe id="proof-iframe" class="proof-iframe" src="' + previewUrl + '" style="transform:scale(' + currentZoom + ');transform-origin:top center" title="Dual PDF Proof"></iframe>' +
+        (activeArt || (s4.pdf && s4.pdf.pageCount)
+          ? '<iframe id="proof-iframe" class="proof-iframe" src="' + previewUrl + '" style="transform:scale(' + currentZoom + ');transform-origin:top center" title="Dual PDF Proof"></iframe>'
+          : '<div style="padding:36px 24px;text-align:center;max-width:460px">' +
+              '<p style="font-size:14px;color:var(--text-secondary);margin-bottom:14px">PDF preview HTML has not been compiled for this audit yet.</p>' +
+              '<button type="button" class="btn btn-primary btn-sm" id="btn-proof-compile">Compile Brief &amp; Dossier PDFs</button>' +
+            '</div>') +
       '</div>' +
     '</div>';
   }

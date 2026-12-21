@@ -1,5 +1,5 @@
 /**
- * Edge-safe, zero-Node-fs HTML contact extractor & email syntax/type classifier.
+ * Edge-safe, zero-Node-fs HTML contact & phone extractor and email syntax/type classifier.
  */
 export type ContactEmailType = "named_personal" | "role_inbox" | "generic_info";
 export type ContactVerificationStatus =
@@ -22,12 +22,46 @@ export interface DiscoveredContact {
   isPrimary: boolean;
 }
 
+export interface ExtractedPhoneInfo {
+  phones: string[];
+  whatsappUrl: string | null;
+}
+
 const EMAIL_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,14}\b/g;
 const ASSET_SUFFIX_RE = /\.(png|jpe?g|webp|gif|svg|css|js|woff2?|ico|mp4|pdf)$/i;
-const SYSTEM_EMAIL_LOCAL_RE = /^(noreply|no-reply|donotreply|mailer-daemon|postmaster|bounce|notifications?)$/i;
+const SYSTEM_EMAIL_LOCAL_RE =
+  /^(noreply|no-reply|donotreply|mailer-daemon|postmaster|bounce|notifications?)$/i;
 const SYSTEM_EMAIL_DOMAIN_RE = /(sentry\.io|wixpress\.com|example\.com|test\.com|localhost)$/i;
-const ROLE_INBOX_RE = /^(sales|hello|hi|team|support|bookings?|enquiries|inquiries|quotes?|marketing|growth|founder|ceo)$/i;
-const GENERIC_INBOX_RE = /^(info|admin|contact|office|mail|reception|general|accounts|billing)$/i;
+const ROLE_INBOX_RE =
+  /^(sales|hello|hi|team|support|bookings?|enquiries|inquiries|quotes?|marketing|growth|founder|ceo)$/i;
+const GENERIC_INBOX_RE =
+  /^(info|admin|contact|office|mail|reception|general|accounts|billing)$/i;
+
+const GENERIC_LINK_NAMES = new Set([
+  "us",
+  "me",
+  "team",
+  "support",
+  "sales",
+  "office",
+  "admin",
+  "info",
+  "contact",
+  "mail",
+  "here",
+  "now",
+  "today",
+  "bookings",
+  "booking",
+  "quotes",
+  "quote",
+  "enquiries",
+  "inquiries",
+  "hello",
+  "hi",
+  "email",
+  "message",
+]);
 
 export const DISPOSABLE_EMAIL_DOMAINS = new Set([
   "mailinator.com",
@@ -39,7 +73,8 @@ export const DISPOSABLE_EMAIL_DOMAINS = new Set([
   "throwawaymail.com",
 ]);
 
-export const EMAIL_SYNTAX_RE = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
+export const EMAIL_SYNTAX_RE =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
 
 export function classifyEmailType(email: string): ContactEmailType {
   const local = email.split("@")[0] ?? "";
@@ -48,36 +83,214 @@ export function classifyEmailType(email: string): ContactEmailType {
   return "named_personal";
 }
 
-function extractJsonLdContacts(html: string): Map<string, { fullName: string | null; roleTitle: string | null }> {
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  commat: "@",
+  period: ".",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: "\"",
+  apos: "'",
+  nbsp: " ",
+};
+
+/**
+ * Decodes common HTML named entities (`&commat;`, `&period;`, etc.), decimal numeric
+ * entities (`&#64;`, `&#46;`), and hexadecimal numeric entities (`&#x40;`, `&#x2e;`).
+ */
+export function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&([a-zA-Z]+);/g, (full, name: string) => {
+      return NAMED_HTML_ENTITIES[name.toLowerCase()] ?? full;
+    })
+    .replace(/&#(\d+);/g, (full, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      if (!Number.isFinite(code) || code < 32 || code > 0x10ffff) return full;
+      return String.fromCodePoint(code);
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (full, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      if (!Number.isFinite(code) || code < 32 || code > 0x10ffff) return full;
+      return String.fromCodePoint(code);
+    });
+}
+
+function safeDecodeUri(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Normalizes obfuscated email patterns like `sarah [at] acme [dot] co [dot] za`,
+ * `sarah(at)acme(dot)com`, or `sarah at acme dot com` into standard `user@domain.tld`.
+ */
+export function deobfuscateEmailsInText(input: string): string {
+  let text = decodeHtmlEntities(input);
+
+  // Fast-path: only run bracket/paren obfuscation regexes when an obfuscated "at" marker exists
+  if (/(?:\[|\(|\{)\s*at\s*(?:\]|\)|\})/i.test(text)) {
+    text = text.replace(
+      /(^|[^a-zA-Z0-9._%+-])([a-zA-Z0-9._%+-]{1,64})\s*(?:\[|\(|\{)\s*at\s*(?:\]|\)|\})\s*([a-zA-Z0-9.-]{1,120}(?:\s*(?:\[|\(|\{)\s*dot\s*(?:\]|\)|\})\s*[a-zA-Z0-9-]{1,63})+)/gi,
+      (_full, prefix: string, local: string, rest: string) => {
+        const domain = rest.replace(/\s*(?:\[|\(|\{)\s*dot\s*(?:\]|\)|\})\s*/gi, ".");
+        return `${prefix}${local}@${domain}`;
+      },
+    );
+
+    text = text
+      .replace(/([a-zA-Z0-9._%+-])\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\})\s*([a-zA-Z0-9-])/gi, "$1@$2")
+      .replace(/([a-zA-Z0-9-])\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\})\s*([a-zA-Z0-9-])/gi, "$1.$2");
+  }
+
+  // Word-based obfuscation: `john at acme dot co dot za`
+  if (/\bat\b/i.test(text) && /\bdot\b/i.test(text)) {
+    text = text.replace(
+      /\b([a-zA-Z0-9._%+-]{1,64})\s+at\s+([a-zA-Z0-9-]{1,63}(?:\s+dot\s+[a-zA-Z0-9-]{1,63})+)\b/gi,
+      (_full, local: string, rest: string) => {
+        const domain = rest.replace(/\s+dot\s+/gi, ".");
+        return `${local}@${domain}`;
+      },
+    );
+  }
+
+  return text;
+}
+
+function isPersonType(rawType: unknown): boolean {
+  if (typeof rawType === "string") return /person/i.test(rawType);
+  if (Array.isArray(rawType)) return rawType.some((t) => typeof t === "string" && /person/i.test(t));
+  return false;
+}
+
+function extractJsonLdContacts(
+  html: string,
+): Map<string, { fullName: string | null; roleTitle: string | null }> {
   const map = new Map<string, { fullName: string | null; roleTitle: string | null }>();
   const scriptRe = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
   let match: RegExpExecArray | null;
   while ((match = scriptRe.exec(html)) !== null) {
     try {
       const parsed = JSON.parse(match[1] ?? "");
-      const visit = (node: unknown) => {
+      const visit = (node: unknown, inPersonContext: boolean) => {
         if (!node || typeof node !== "object") return;
         if (Array.isArray(node)) {
-          for (const item of node) visit(item);
+          for (const item of node) visit(item, inPersonContext);
           return;
         }
         const rec = node as Record<string, unknown>;
-        const email = typeof rec["email"] === "string" ? rec["email"].trim().toLowerCase() : null;
-        if (email && EMAIL_SYNTAX_RE.test(email)) {
-          const fullName = typeof rec["name"] === "string" ? rec["name"].trim() : null;
-          const roleTitle = typeof rec["jobTitle"] === "string" ? rec["jobTitle"].trim() : null;
-          map.set(email, { fullName, roleTitle });
+        const nodeIsPerson = inPersonContext || isPersonType(rec["@type"]);
+        const rawEmail =
+          typeof rec["email"] === "string"
+            ? decodeHtmlEntities(rec["email"]).replace(/^mailto:/i, "").trim().toLowerCase()
+            : null;
+        if (rawEmail && EMAIL_SYNTAX_RE.test(rawEmail)) {
+          const rawName = typeof rec["name"] === "string" ? decodeHtmlEntities(rec["name"]).trim() : null;
+          const fullName = nodeIsPerson && rawName ? rawName : null;
+          const roleTitle =
+            typeof rec["jobTitle"] === "string"
+              ? decodeHtmlEntities(rec["jobTitle"]).trim()
+              : typeof rec["contactType"] === "string"
+                ? decodeHtmlEntities(rec["contactType"]).trim()
+                : null;
+          const prev = map.get(rawEmail);
+          map.set(rawEmail, {
+            fullName: fullName ?? prev?.fullName ?? null,
+            roleTitle: roleTitle ?? prev?.roleTitle ?? null,
+          });
         }
-        for (const v of Object.values(rec)) {
-          if (v && typeof v === "object") visit(v);
+        for (const [k, v] of Object.entries(rec)) {
+          if (v && typeof v === "object") {
+            const childPersonContext =
+              nodeIsPerson || /^(founder|founders|employee|employees|member|members|author|director)$/i.test(k);
+            visit(v, childPersonContext);
+          }
         }
       };
-      visit(parsed);
+      visit(parsed, false);
     } catch {
       // Ignore invalid JSON-LD blocks
     }
   }
   return map;
+}
+
+function inferPersonNameFromLinkText(rawLabel: string): string | null {
+  const cleaned = decodeHtmlEntities(rawLabel.replace(/<[^>]+>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || cleaned.length > 60 || cleaned.includes("@")) return null;
+
+  const prefixMatch = cleaned.match(
+    /^(?:email|contact|mail|message|reach|talk\s+to|speak\s+to|ask)\s+([A-Za-z][A-Za-z'-]{1,20}(?:\s+[A-Za-z][A-Za-z'-]{1,20}){0,2})$/i,
+  );
+  if (prefixMatch?.[1]) {
+    const candidate = prefixMatch[1].trim();
+    const words = candidate.split(/\s+/);
+    if (words.every((w) => !GENERIC_LINK_NAMES.has(w.toLowerCase()))) {
+      return candidate;
+    }
+    return null;
+  }
+
+  // Direct capitalized 1-3 word person name (e.g., "Sarah Nkosi")
+  const words = cleaned.split(/\s+/);
+  if (
+    words.length >= 2 &&
+    words.length <= 3 &&
+    words.every((w) => /^[A-Z][a-z'-]{1,20}$/.test(w) && !GENERIC_LINK_NAMES.has(w.toLowerCase()))
+  ) {
+    return cleaned;
+  }
+
+  return null;
+}
+
+/**
+ * Extracts normalized phone numbers from `tel:` links, `wa.me` / `api.whatsapp.com` URLs,
+ * and JSON-LD `"telephone"` properties.
+ */
+export function extractPhonesFromHtml(html: string): ExtractedPhoneInfo {
+  const phonesByDigits = new Map<string, string>();
+  let whatsappUrl: string | null = null;
+
+  const recordPhone = (raw: string) => {
+    const decoded = decodeHtmlEntities(safeDecodeUri(raw)).trim();
+    const cleaned = decoded.replace(/^(?:tel:|whatsapp:)/i, "").replace(/[^\d+\s().-]/g, "").trim();
+    const digits = cleaned.replace(/\D/g, "");
+    if (digits.length < 7 || digits.length > 15) return;
+    if (!phonesByDigits.has(digits)) {
+      phonesByDigits.set(digits, cleaned);
+    }
+  };
+
+  // 1. tel: links
+  const telRe = /href\s*=\s*["']\s*tel:([^"']+)["']/gi;
+  let m: RegExpExecArray | null;
+  while ((m = telRe.exec(html)) !== null) {
+    if (m[1]) recordPhone(m[1]);
+  }
+
+  // 2. wa.me and api.whatsapp.com links
+  const waRe = /https?:\/\/(?:wa\.me\/(\d{7,15})[^\s"'<>]*|api\.whatsapp\.com\/send\?[^\s"'<>]*phone=(\d{7,15})[^\s"'<>]*)/gi;
+  while ((m = waRe.exec(html)) !== null) {
+    if (!whatsappUrl) whatsappUrl = m[0];
+    const digits = m[1] ?? m[2];
+    if (digits) recordPhone(`+${digits}`);
+  }
+
+  // 3. JSON-LD telephone fields
+  const jsonLdTelRe = /"telephone"\s*:\s*"([^"]{7,28})"/gi;
+  while ((m = jsonLdTelRe.exec(html)) !== null) {
+    if (m[1]) recordPhone(m[1]);
+  }
+
+  return {
+    phones: Array.from(phonesByDigits.values()),
+    whatsappUrl,
+  };
 }
 
 const PRIORITY_RANK: Record<ContactEmailType, number> = {
@@ -92,16 +305,57 @@ export function discoverContactsFromHtml(
   registrableDomain: string,
 ): DiscoveredContact[] {
   const jsonLdPeople = extractJsonLdContacts(html);
+  const linkNames = new Map<string, string>();
   const found = new Map<string, DiscoveredContact>();
-
   const candidates = new Set<string>();
+
+  // 1. Extract mailto: links and nearby anchor/aria text
+  const mailtoAnchorRe =
+    /<a\b([^>]*)href\s*=\s*["']\s*mailto:([^"'>\s]+)[^"']*["']([^>]*)>([\s\S]*?)<\/a>/gi;
+  let am: RegExpExecArray | null;
+  while ((am = mailtoAnchorRe.exec(html)) !== null) {
+    const rawAddr = am[2] ?? "";
+    const email = decodeHtmlEntities(safeDecodeUri(rawAddr)).split("?")[0]?.trim().toLowerCase() ?? "";
+    if (!email) continue;
+    candidates.add(email);
+
+    const attrs = `${am[1] ?? ""} ${am[3] ?? ""}`;
+    const ariaMatch = attrs.match(/(?:aria-label|title)\s*=\s*["']([^"']+)["']/i);
+    const inferred =
+      inferPersonNameFromLinkText(am[4] ?? "") ??
+      (ariaMatch?.[1] ? inferPersonNameFromLinkText(ariaMatch[1]) : null);
+    if (inferred && !linkNames.has(email)) {
+      linkNames.set(email, inferred);
+    }
+  }
+
+  // Catch any standalone mailto: outside <a>...</a>
   const mailtoRe = /mailto:([^"'?\s>]+)/gi;
   let m: RegExpExecArray | null;
   while ((m = mailtoRe.exec(html)) !== null) {
-    if (m[1]) candidates.add(decodeURIComponent(m[1]).trim().toLowerCase());
+    if (m[1]) {
+      const email = decodeHtmlEntities(safeDecodeUri(m[1])).trim().toLowerCase();
+      if (email) candidates.add(email);
+    }
   }
-  for (const raw of html.match(EMAIL_RE) ?? []) {
-    candidates.add(raw.trim().toLowerCase());
+
+  // 2. Decode HTML entities & obfuscated emails in HTML and visible text
+  const decodedHtml = decodeHtmlEntities(html);
+  const textOnly = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ");
+  const deobfuscatedText = deobfuscateEmailsInText(textOnly);
+
+  for (const sourceStr of [decodedHtml, deobfuscatedText]) {
+    for (const raw of sourceStr.match(EMAIL_RE) ?? []) {
+      candidates.add(raw.trim().toLowerCase());
+    }
+  }
+
+  // Also include JSON-LD emails
+  for (const email of jsonLdPeople.keys()) {
+    candidates.add(email);
   }
 
   for (const email of candidates) {
@@ -112,7 +366,8 @@ export function discoverContactsFromHtml(
     if (SYSTEM_EMAIL_LOCAL_RE.test(local) || SYSTEM_EMAIL_DOMAIN_RE.test(domain)) continue;
 
     const ldInfo = jsonLdPeople.get(email);
-    const fullName = ldInfo?.fullName ?? null;
+    const linkName = linkNames.get(email) ?? null;
+    const fullName = ldInfo?.fullName ?? linkName;
     const firstName = fullName ? fullName.split(/\s+/)[0] ?? null : null;
     const roleTitle = ldInfo?.roleTitle ?? null;
     const emailType = classifyEmailType(email);

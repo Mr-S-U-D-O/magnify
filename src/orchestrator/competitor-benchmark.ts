@@ -91,9 +91,22 @@ const ENTITY_SCHEMAS = new Set([
   "ProfessionalService",
 ]);
 
-function naDisplay(status: ModuleStatus): string {
+function naDisplay(status: ModuleStatus, kind?: "opr"): string {
   if (status === "ok") return "N/A";
-  return `N/A (${status})`;
+  if (status === "insufficient_data") return kind === "opr" ? "Unranked" : "Low data";
+  if (status === "skipped") return "Skipped";
+  if (status === "blocked") return "Blocked";
+  if (status === "timeout") return "Timed out";
+  return "Unavailable";
+}
+
+function formatDmarcLabel(val: string | null | undefined, fallbackStatus: ModuleStatus): string {
+  if (!val) return naDisplay(fallbackStatus);
+  if (val === "enforced") return "Enforced";
+  if (val === "monitoring_only") return "Monitor";
+  if (val === "missing") return "Missing";
+  if (val === "invalid") return "Invalid";
+  return val;
 }
 
 function buildRowFromModules(params: {
@@ -144,7 +157,7 @@ function buildRowFromModules(params: {
       value: params.openPageRankData ? params.openPageRankData.pageRankDecimal : null,
       display: params.openPageRankData
         ? params.openPageRankData.pageRankDecimal.toFixed(1)
-        : naDisplay(params.openPageRankStatus),
+        : naDisplay(params.openPageRankStatus, "opr"),
       status: params.openPageRankData ? "ok" : params.openPageRankStatus,
     },
     referringDomains: params.openPageRankData?.referringDomains ?? null,
@@ -156,7 +169,10 @@ function buildRowFromModules(params: {
     },
     dmarcStatus: {
       value: dns.status === "ok" && dns.data ? dns.data.dmarcStatus : null,
-      display: dns.status === "ok" && dns.data ? dns.data.dmarcStatus : naDisplay(dns.status),
+      display:
+        dns.status === "ok" && dns.data
+          ? formatDmarcLabel(dns.data.dmarcStatus, dns.status)
+          : naDisplay(dns.status),
       status: dns.status,
     },
     cms: {

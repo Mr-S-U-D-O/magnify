@@ -2,12 +2,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+export const WORKER_FREE_BUNDLE_LIMIT_BYTES = 10 * 1024 * 1024; // 10 MB Cloudflare Workers Free limit
+
 export interface PreflightResult {
   passed: boolean;
   wranglerValid: boolean;
   workerPure: boolean;
   draftsOnlyVerified: boolean;
   migrationTablesCount: number;
+  migrationFilesCount: number;
+  migrationIndexesCount: number;
+  workerBundleBytes: number | null;
+  workerBundleWithinLimit: boolean;
   errors: string[];
   warnings: string[];
 }
@@ -25,6 +31,12 @@ const REQUIRED_SECRETS = [
   "TALLY_QUALIFY_FORM_URL",
 ];
 
+const FORBIDDEN_WORKER_MODULES = [
+  "src/server/audit-sync",
+  "src/utils/usage-tracker",
+  "src/prompts/prompt-loader",
+];
+
 function walkTsFiles(dir: string): string[] {
   const out: string[] = [];
   if (!fs.existsSync(dir)) return out;
@@ -34,6 +46,88 @@ function walkTsFiles(dir: string): string[] {
     else if (entry.isFile() && /\.(ts|tsx|js|mjs)$/.test(entry.name)) out.push(full);
   }
   return out;
+}
+
+function resolveLocalModule(fromFile: string, spec: string): string | null {
+  const base = path.resolve(path.dirname(fromFile), spec.replace(/\.js$/, ".ts"));
+  const candidates = [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    base.replace(/\.ts$/, ".tsx"),
+    path.join(base.replace(/\.ts$/, ""), "index.ts"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+      return c;
+    }
+  }
+  return null;
+}
+
+function isForbiddenWorkerSpecifier(spec: string, resolvedRel: string | null): boolean {
+  if (
+    spec.includes("playwright") ||
+    spec.includes("@hono/node-server") ||
+    spec === "node:fs" ||
+    spec.startsWith("node:fs/") ||
+    spec === "node:net" ||
+    spec.startsWith("node:net/") ||
+    spec === "node:dns" ||
+    spec.startsWith("node:dns/") ||
+    spec === "fs" ||
+    spec === "fs/promises" ||
+    spec === "net" ||
+    spec === "dns" ||
+    spec === "dns/promises"
+  ) {
+    return true;
+  }
+  if (resolvedRel) {
+    const normalized = resolvedRel.replace(/\\/g, "/").replace(/\.(ts|tsx|js|mjs)$/, "");
+    if (FORBIDDEN_WORKER_MODULES.some((mod) => normalized === mod || normalized.endsWith(`/${mod}`))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function measureWorkerBundleSize(
+  cwd: string,
+  entryFile: string,
+): Promise<{ bytes: number | null; error?: string; warning?: string }> {
+  try {
+    const esbuildMod = await import("esbuild").catch(() => null);
+    if (!esbuildMod || typeof esbuildMod.build !== "function") {
+      return {
+        bytes: null,
+        warning: "esbuild unavailable in node_modules; skipped Worker bundle size measurement.",
+      };
+    }
+
+    const result = await esbuildMod.build({
+      entryPoints: [entryFile],
+      absWorkingDir: cwd,
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "neutral",
+      target: "es2022",
+      mainFields: ["browser", "module", "main"],
+      conditions: ["workerd", "worker", "browser", "module", "import"],
+      external: ["cloudflare:*"],
+      minify: true,
+      logLevel: "silent",
+    });
+
+    const bytes = result.outputFiles.reduce((sum, f) => sum + f.contents.byteLength, 0);
+    return { bytes };
+  } catch (err) {
+    return {
+      bytes: null,
+      error: `Worker esbuild bundle failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 }
 
 export async function runPreflightChecks(options?: {
@@ -72,7 +166,8 @@ export async function runPreflightChecks(options?: {
     }
   }
 
-  // 2. Verify Worker bundle purity (zero playwright / node:fs / @hono/node-server)
+  // 2. Verify Worker transitive import graph purity
+  const workerEntry = path.join(cwd, "src", "worker", "index.ts");
   const visited = new Set<string>();
   const forbiddenImports: string[] = [];
   function walkImports(filePath: string) {
@@ -80,61 +175,103 @@ export async function runPreflightChecks(options?: {
     if (visited.has(abs) || !fs.existsSync(abs)) return;
     visited.add(abs);
     const content = fs.readFileSync(abs, "utf8");
-    const importRe = /(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g;
+    const staticRe = /(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g;
+    const dynamicRe = /import\s*\(\s*["']([^"']+)["']\s*\)/g;
+    const specs: string[] = [];
     let m: RegExpExecArray | null;
-    while ((m = importRe.exec(content)) !== null) {
-      const spec = m[1]!;
-      if (
-        spec.includes("playwright") ||
-        spec.includes("@hono/node-server") ||
-        spec === "node:fs" ||
-        spec.startsWith("node:fs/")
-      ) {
+    while ((m = staticRe.exec(content)) !== null) specs.push(m[1]!);
+    while ((m = dynamicRe.exec(content)) !== null) specs.push(m[1]!);
+
+    for (const spec of specs) {
+      const resolved = spec.startsWith(".") ? resolveLocalModule(abs, spec) : null;
+      const resolvedRel = resolved ? path.relative(cwd, resolved) : null;
+      if (isForbiddenWorkerSpecifier(spec, resolvedRel)) {
         forbiddenImports.push(`${path.relative(cwd, abs)} -> ${spec}`);
-      } else if (spec.startsWith(".")) {
-        walkImports(path.resolve(path.dirname(abs), spec.replace(/\.js$/, ".ts")));
+      } else if (resolved) {
+        walkImports(resolved);
       }
     }
   }
-  walkImports(path.join(cwd, "src", "worker", "index.ts"));
+  walkImports(workerEntry);
   const workerPure = forbiddenImports.length === 0;
   if (!workerPure) {
     errors.push(`Worker bundle purity violation: ${forbiddenImports.join(", ")}`);
   }
 
-  // 3. Verify Drafts-Only invariant across src/
+  // 3. Measure Worker bundle size (< 10 MB Cloudflare Workers Free limit)
+  let workerBundleBytes: number | null = null;
+  let workerBundleWithinLimit = true;
+  if (fs.existsSync(workerEntry)) {
+    const bundleRes = await measureWorkerBundleSize(cwd, workerEntry);
+    workerBundleBytes = bundleRes.bytes;
+    if (bundleRes.warning) warnings.push(bundleRes.warning);
+    if (bundleRes.error) {
+      workerBundleWithinLimit = false;
+      errors.push(bundleRes.error);
+    } else if (workerBundleBytes !== null && workerBundleBytes >= WORKER_FREE_BUNDLE_LIMIT_BYTES) {
+      workerBundleWithinLimit = false;
+      errors.push(
+        `Worker bundle size (${(workerBundleBytes / (1024 * 1024)).toFixed(2)} MB) exceeds 10 MB Free limit`,
+      );
+    }
+  }
+
+  // 4. Verify Drafts-Only invariant across src/
   let draftsOnlyVerified = true;
   for (const file of walkTsFiles(path.join(cwd, "src"))) {
     const content = fs.readFileSync(file, "utf8");
-    if (/messages\/send|users\.messages\.send|auth\/gmail\.send/.test(content)) {
+    if (/messages\/send|users\.messages\.send|auth\/gmail\.send|["']gmail\.send["']/.test(content)) {
       draftsOnlyVerified = false;
       errors.push(`Drafts-only invariant violated in ${path.relative(cwd, file)}`);
     }
   }
 
-  // 4. Verify migrations/0001_init.sql applies cleanly
+  // 5. Verify all migrations/*.sql apply cleanly in sorted filename order
   let migrationTablesCount = 0;
-  const migPath = path.join(cwd, "migrations", "0001_init.sql");
-  if (!fs.existsSync(migPath)) {
-    errors.push("Missing migrations/0001_init.sql");
+  let migrationFilesCount = 0;
+  let migrationIndexesCount = 0;
+  const migrationsDir = path.join(cwd, "migrations");
+  if (!fs.existsSync(migrationsDir)) {
+    errors.push("Missing migrations/ directory");
   } else {
-    try {
-      const db = new DatabaseSync(":memory:");
-      db.exec(fs.readFileSync(migPath, "utf8"));
-      const rows = db
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
-        .all() as Array<{ name: string }>;
-      migrationTablesCount = rows.length;
-      if (migrationTablesCount < 16) {
-        errors.push(`Expected 16 tables in 0001_init.sql, found ${migrationTablesCount}`);
+    const migrationFiles = fs
+      .readdirSync(migrationsDir)
+      .filter((f) => f.endsWith(".sql"))
+      .sort((a, b) => a.localeCompare(b));
+    migrationFilesCount = migrationFiles.length;
+    if (!migrationFiles.includes("0001_init.sql")) {
+      errors.push("Missing migrations/0001_init.sql");
+    } else {
+      try {
+        const db = new DatabaseSync(":memory:");
+        for (const file of migrationFiles) {
+          db.exec(fs.readFileSync(path.join(migrationsDir, file), "utf8"));
+        }
+        const tables = db
+          .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+          .all() as Array<{ name: string }>;
+        const indexes = db
+          .prepare("SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'")
+          .all() as Array<{ name: string }>;
+        migrationTablesCount = tables.length;
+        migrationIndexesCount = indexes.length;
+        if (migrationTablesCount < 16) {
+          errors.push(`Expected at least 16 tables across migrations/*.sql, found ${migrationTablesCount}`);
+        }
+        if (migrationFiles.includes("0002_indexes.sql")) {
+          const idxNames = new Set(indexes.map((r) => r.name));
+          if (!idxNames.has("idx_leads_op_updated") || !idxNames.has("idx_outreach_campaign_status")) {
+            errors.push("Expected additive indexes from 0002_indexes.sql were not created");
+          }
+        }
+        db.close();
+      } catch (err) {
+        errors.push(`Migration failed: ${err instanceof Error ? err.message : String(err)}`);
       }
-      db.close();
-    } catch (err) {
-      errors.push(`Migration failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  // 5. Env & compliance reminders
+  // 6. Env & compliance reminders
   for (const key of REQUIRED_SECRETS) {
     if (!env[key]) {
       warnings.push(`Optional/deployment env var unset locally: ${key}`);
@@ -149,6 +286,10 @@ export async function runPreflightChecks(options?: {
     workerPure,
     draftsOnlyVerified,
     migrationTablesCount,
+    migrationFilesCount,
+    migrationIndexesCount,
+    workerBundleBytes,
+    workerBundleWithinLimit,
     errors,
     warnings,
   };
@@ -163,9 +304,18 @@ if (isCli) {
   runPreflightChecks().then((res) => {
     console.log("=== Magnify V4 Preflight Check ===");
     console.log(`Wrangler config valid: ${res.wranglerValid}`);
-    console.log(`Worker bundle pure (zero Playwright/node:fs): ${res.workerPure}`);
+    console.log(`Worker bundle pure (zero Playwright/node:fs/node:net/node:dns): ${res.workerPure}`);
+    console.log(
+      `Worker bundle size: ${
+        res.workerBundleBytes !== null
+          ? `${(res.workerBundleBytes / 1024).toFixed(1)} KB (< 10 MB: ${res.workerBundleWithinLimit})`
+          : "skipped"
+      }`,
+    );
     console.log(`Drafts-only invariant verified: ${res.draftsOnlyVerified}`);
-    console.log(`D1 migration tables: ${res.migrationTablesCount}`);
+    console.log(
+      `D1 migrations (${res.migrationFilesCount} files): ${res.migrationTablesCount} tables, ${res.migrationIndexesCount} indexes`,
+    );
     if (res.warnings.length > 0) {
       console.log("\nWarnings / Checklist:");
       for (const w of res.warnings) console.log(`  - ${w}`);

@@ -1,10 +1,21 @@
 /**
- * Shared HTTP timeout, SSRF redirect verification, secret redaction, and
- * `ModuleResult<T>` cache-isolation wrapper for all Stage 1–2 collectors.
+ * Shared Node.js HTTP timeout, DNS-rebinding SSRF verification, secret redaction,
+ * and `ModuleResult<T>` cache-isolation wrapper for all Stage 1–2 collectors.
  */
+import dns from "node:dns";
 import type { ModuleResult, ModuleStatus } from "../types/audit.js";
 import { getCached, setCached } from "./cache.js";
-import { assertSafePublicUrl, assertSafeResolvedUrl } from "./url.js";
+import {
+  assertSafePublicUrl,
+  assertSafeResolvedUrl,
+  setDefaultDnsLookup,
+  type LookupAllFn,
+} from "./url.js";
+
+export const nodeDnsLookupAll: LookupAllFn = (hostname) =>
+  dns.promises.lookup(hostname, { all: true, verbatim: true });
+
+setDefaultDnsLookup(nodeDnsLookupAll);
 
 const SECRET_ENV_KEYS = [
   "GOOGLE_PAGESPEED_API_KEY",

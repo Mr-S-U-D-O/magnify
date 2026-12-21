@@ -1,11 +1,13 @@
 /**
- * Composes the self-contained Magnify V3.0 dashboard HTML from modular
- * `styles.ts`, `layout.ts`, `client-audit-tabs.ts`, and `client-app.ts` files.
+ * Composes the self-contained Magnify SPA dashboard HTML from modular
+ * `styles.ts`, `layout.ts`, `client-audit-tabs.ts`, `client-outreach.ts`,
+ * `client-inbox-pipeline.ts`, `client-sheet.ts`, and `client-app.ts` files.
  */
 import { DASHBOARD_CLIENT_JS } from "./client-app.js";
 import { DASHBOARD_AUDIT_TABS_JS } from "./client-audit-tabs.js";
 import { DASHBOARD_INBOX_PIPELINE_JS } from "./client-inbox-pipeline.js";
 import { DASHBOARD_OUTREACH_JS } from "./client-outreach.js";
+import { DASHBOARD_SHEET_JS } from "./client-sheet.js";
 import { DASHBOARD_LAYOUT_HTML } from "./layout.js";
 import { DASHBOARD_CSS } from "./styles.js";
 
@@ -18,6 +20,53 @@ const CLIENT_CORE_JS = `
   let activeWorkspaceTab = 'overview';
   let currentZoom = 1;
   let pendingDeleteId = null;
+
+  const OUTREACH_VARS_16 = [
+    'first_name', 'company_name', 'domain', 'health_score',
+    'archetype_label', 'top_finding_1', 'top_finding_evidence', 'top_competitor',
+    'mobile_lcp', 'missing_pages_count', 'dmarc_status', 'revenue_leak_summary',
+    'quick_win_fix', 'lead_magnet_url', 'booking_link', 'unsubscribe_url',
+  ];
+  const ALLOWED_VAR_SET = new Set(OUTREACH_VARS_16);
+  const BANNED_SLOP_WORDS = [
+    'elevate', 'unlock', 'supercharge', 'seamless', 'leverage', 'robust',
+    'comprehensive', 'bolster', 'transformative', 'game-changing', 'revolutionize',
+    'magic', 'digital presence', 'immediate attention', 'deep dive', 'holistic',
+    'actionable insights', 'ai-powered', 'cutting-edge', 'next-level', 'synergy',
+    'delve', 'tapestry', 'beacon',
+  ];
+
+  function lintOutreachCopyClient(subject, body) {
+    const sub = String(subject || '');
+    const txt = String(body || '');
+    const combined = sub + '\\n' + txt;
+    const errors = [];
+    const warnings = [];
+    const unknown = [];
+
+    const re = /\\{\\{\\s*([a-zA-Z0-9_]+)(?:\\s*\\|\\s*default\\s*:\\s*"[^"]*")?\\s*\\}\\}|\\{\\{#if\\s+([a-zA-Z0-9_]+)\\s*\\}\\}/g;
+    let m;
+    while ((m = re.exec(combined)) !== null) {
+      const name = m[1] || m[2];
+      if (name && !ALLOWED_VAR_SET.has(name)) unknown.push(name);
+    }
+    if (unknown.length > 0) {
+      errors.push('Unknown token(s): ' + Array.from(new Set(unknown)).join(', '));
+    }
+    if (combined.includes('!')) {
+      warnings.push('Remove exclamation marks for calm editorial outreach');
+    }
+    const lower = combined.toLowerCase();
+    const hits = BANNED_SLOP_WORDS.filter((w) => lower.includes(w));
+    if (hits.length > 0) {
+      warnings.push('Banned AI slop word(s): ' + hits.join(', '));
+    }
+    const wordCount = txt.trim() ? txt.trim().split(/\\s+/).length : 0;
+    if (wordCount > 150) {
+      warnings.push('Body is ' + wordCount + ' words (recommended <= 150)');
+    }
+    return { valid: errors.length === 0, errors, warnings, wordCount };
+  }
 
   function esc(s) {
     const d = document.createElement('div');
@@ -70,7 +119,7 @@ const CLIENT_CORE_JS = `
       showToast('Deleted audit: ' + id);
       await refreshSidebarAndStatus();
       if (location.hash.startsWith('#/audits/' + encodeURIComponent(id)) || location.hash === '#/audits/' + id) {
-        location.hash = '#/dashboard';
+        location.hash = '#/sheet';
       } else {
         route();
       }
@@ -86,13 +135,24 @@ const CLIENT_CORE_JS = `
   });
 
   async function refreshSidebarAndStatus() {
-    const [aRes, sRes] = await Promise.all([
+    const [aRes, sRes, nRes] = await Promise.all([
       fetch('/api/audits'),
       fetch('/api/system/status'),
+      fetch('/api/notifications').catch(() => null),
     ]);
     const aJson = await aRes.json();
     auditsCache = aJson.audits || [];
     systemStatus = await sRes.json();
+
+    if (nRes && nRes.ok) {
+      const nJson = await nRes.json();
+      const unread = (nJson.notifications || []).length;
+      const badge = $('nav-inbox-badge');
+      if (badge) {
+        badge.textContent = String(unread);
+        badge.hidden = unread === 0;
+      }
+    }
 
     const apiList = Object.values(systemStatus.apis || {});
     const activeCount = apiList.filter((x) => x.configured).length;
@@ -129,7 +189,7 @@ export function renderDashboardHtml(): string {
 </head>
 <body>
 ${DASHBOARD_LAYOUT_HTML}
-<script>${CLIENT_CORE_JS}\n${DASHBOARD_AUDIT_TABS_JS}\n${DASHBOARD_OUTREACH_JS}\n${DASHBOARD_INBOX_PIPELINE_JS}\n${DASHBOARD_CLIENT_JS}</script>
+<script>${CLIENT_CORE_JS}\n${DASHBOARD_AUDIT_TABS_JS}\n${DASHBOARD_OUTREACH_JS}\n${DASHBOARD_INBOX_PIPELINE_JS}\n${DASHBOARD_SHEET_JS}\n${DASHBOARD_CLIENT_JS}</script>
 </body>
 </html>`;
 }

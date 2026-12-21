@@ -101,6 +101,7 @@ export function evaluateBounceStopLoss(
 async function reconcileStuckDrafting(
   ports: StoragePorts,
   input: {
+    operatorId: string;
     now: Date;
     encryptionKey: string;
     clientId: string;
@@ -111,7 +112,7 @@ async function reconcileStuckDrafting(
   let reconciledExisting = 0;
   let requeuedMissing = 0;
 
-  const stuckRows = await ports.outreach.listByStatus("drafting", 50);
+  const stuckRows = await ports.outreach.listByStatusForOperator(input.operatorId, "drafting", 50);
   for (const row of stuckRows) {
     const startedMs = row.draftingStartedAt ? new Date(row.draftingStartedAt).getTime() : 0;
     if (!startedMs || input.now.getTime() - startedMs < STUCK_DRAFTING_MS) continue;
@@ -187,6 +188,7 @@ export async function runOutreachDraftTick(
   if (!operator) return summary;
 
   const reconciled = await reconcileStuckDrafting(ports, {
+    operatorId: config.operatorId,
     now,
     encryptionKey: config.encryptionKey,
     clientId: config.clientId,
@@ -201,13 +203,15 @@ export async function runOutreachDraftTick(
   if (activeCampaigns.length === 0) return summary;
 
   const [sentRows, bouncedRows, pendingRows] = await Promise.all([
-    ports.outreach.listByStatus("sent", 250),
-    ports.outreach.listByStatus("bounced", 250),
-    ports.outreach.listByStatus("pending_approval", 100),
+    ports.outreach.listByStatusForOperator(config.operatorId, "sent", 250),
+    ports.outreach.listByStatusForOperator(config.operatorId, "bounced", 250),
+    ports.outreach.listByStatusForOperator(config.operatorId, "pending_approval", 100),
   ]);
 
   const localDate = getLocalDateString(now, operator.timezone);
   const monthKey = localDate.slice(0, 7);
+  const postalAddress = (operator.physicalPostalAddress ?? "").trim();
+  let notifiedMissingPostal = false;
 
   for (const campaign of activeCampaigns) {
     if (summary.draftsCreated >= maxDrafts) break;
@@ -222,6 +226,29 @@ export async function runOutreachDraftTick(
         message: `Campaign "${campaign.name}" auto-paused: ${stopLoss.reason}`,
       });
       summary.campaignsPaused += 1;
+      continue;
+    }
+
+    const dueEmails = pendingRows
+      .filter((e) => e.campaignId === campaign.id)
+      .filter((e) => !e.scheduledFor || new Date(e.scheduledFor).getTime() <= now.getTime())
+      .sort((a, b) => a.stepOrder - b.stepOrder);
+
+    if (dueEmails.length === 0) continue;
+
+    if (postalAddress.length < 8) {
+      if (!notifiedMissingPostal) {
+        notifiedMissingPostal = true;
+        await createOperatorNotification(ports, {
+          operatorId: config.operatorId,
+          kind: "unsent_draft_halt",
+          message:
+            "Draft scheduler paused: set your physical postal address (>= 8 chars) in Branding & Settings before creating Gmail drafts.",
+        });
+        summary.errors.push(
+          "Physical postal address is required in Settings before creating Gmail drafts.",
+        );
+      }
       continue;
     }
 
@@ -254,11 +281,6 @@ export async function runOutreachDraftTick(
 
     const steps = await ports.outreach.listCampaignSteps(campaign.id);
     const stepById = new Map(steps.map((s) => [s.id, s]));
-
-    const dueEmails = pendingRows
-      .filter((e) => e.campaignId === campaign.id)
-      .filter((e) => !e.scheduledFor || new Date(e.scheduledFor).getTime() <= now.getTime())
-      .sort((a, b) => a.stepOrder - b.stepOrder);
 
     for (const email of dueEmails) {
       if (summary.draftsCreated >= maxDrafts || dailyCount >= effectiveCap) break;
@@ -324,6 +346,9 @@ export async function runOutreachDraftTick(
         const base = config.appBaseUrl.replace(/\/+$/, "");
         const unsubscribeUrl = `${base}/unsubscribe/${unsubToken}`;
         const trackingPixelUrl = `${base}/t/o/${email.trackingToken}.gif`;
+        const bodyWithPostal = email.renderedText.includes(postalAddress)
+          ? email.renderedText
+          : `${email.renderedText}\n\n${postalAddress}`;
 
         const mime = composeGmailMimeMessage({
           outreachEmailId: email.id,
@@ -331,7 +356,7 @@ export async function runOutreachDraftTick(
           fromEmail: conn.senderEmail,
           toEmail: contact.email,
           subject: email.renderedSubject,
-          bodyText: email.renderedText,
+          bodyText: bodyWithPostal,
           unsubscribeUrl,
           trackOpens: campaign.trackOpens,
           trackingPixelUrl,

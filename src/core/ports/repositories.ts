@@ -5,6 +5,7 @@ import type { BusinessScope } from "../../serp/types.js";
 export type LeadLifecycleState =
   | "new"
   | "queued_for_audit"
+  | "rejected"
   | "audited"
   | "ready_for_outreach"
   | "in_sequence"
@@ -13,6 +14,7 @@ export type LeadLifecycleState =
   | "replied_negative"
   | "bounced"
   | "unsubscribed"
+  | "tally_submitted"
   | "meeting_booked"
   | "proposal_sent"
   | "client_won"
@@ -57,7 +59,6 @@ export type EmailEventType =
 
 export type DealStage = "meeting_booked" | "proposal_sent" | "client_won" | "client_lost";
 export type JobType =
-  | "prescreen_audit"
   | "full_deep_audit"
   | "competitor_swap"
   | "recompile_pdfs"
@@ -163,7 +164,7 @@ export interface LeadContactRecord {
 export interface AuditRecord {
   id: string;
   leadId: string;
-  tier: "prescreen" | "full_deep";
+  tier: "full_deep";
   status: "queued" | "running" | "completed" | "failed";
   schemaVersion: string;
   v2HealthScore: number | null;
@@ -418,8 +419,19 @@ export interface StoragePorts {
     ): Promise<LeadRecord>;
     getById(id: string): Promise<LeadRecord | null>;
     getByDomain(operatorId: string, registrableDomain: string): Promise<LeadRecord | null>;
-    listByOperator(operatorId: string, filter?: { lifecycleState?: LeadLifecycleState; icpTier?: IcpTier }): Promise<LeadRecord[]>;
+    listByOperator(
+      operatorId: string,
+      filter?: {
+        lifecycleState?: LeadLifecycleState;
+        icpTier?: IcpTier;
+        q?: string;
+        limit?: number;
+        offset?: number;
+      },
+    ): Promise<LeadRecord[]>;
     update(id: string, patch: Partial<LeadRecord>): Promise<LeadRecord>;
+    delete(id: string): Promise<void>;
+    resetAll(operatorId: string): Promise<void>;
     setLatestAudit(leadId: string, auditId: string, healthScore: number | null, archetypeId: string | null): Promise<void>;
     addContact(input: {
       leadId: string;
@@ -435,12 +447,13 @@ export interface StoragePorts {
       isPrimary?: boolean;
     }): Promise<LeadContactRecord>;
     listContacts(leadId: string): Promise<LeadContactRecord[]>;
+    listContactsByOperator(operatorId: string): Promise<LeadContactRecord[]>;
     updateContact(contactId: string, patch: Partial<LeadContactRecord>): Promise<void>;
   };
   audits: {
     create(input: {
       leadId: string;
-      tier: "prescreen" | "full_deep";
+      tier: "full_deep";
       status: AuditRecord["status"];
       v2HealthScore?: number | null;
       v3HealthScore?: number | null;
@@ -456,6 +469,7 @@ export interface StoragePorts {
     getById(id: string): Promise<AuditRecord | null>;
     getBySlug(slug: string): Promise<AuditRecord | null>;
     listByLead(leadId: string): Promise<AuditRecord[]>;
+    listLatestByOperator(operatorId: string): Promise<AuditRecord[]>;
     update(id: string, patch: Partial<AuditRecord>): Promise<void>;
     markReviewed(id: string): Promise<void>;
     recordArtifact(input: Omit<AuditArtifactRecord, "id" | "createdAt">): Promise<AuditArtifactRecord>;
@@ -514,11 +528,18 @@ export interface StoragePorts {
     getOutreachEmail(id: string): Promise<OutreachEmailRecord | null>;
     getByTrackingToken(token: string): Promise<OutreachEmailRecord | null>;
     listOutreachByLead(leadId: string): Promise<OutreachEmailRecord[]>;
+    listOutreachByOperator(operatorId: string, limit?: number): Promise<OutreachEmailRecord[]>;
     listByStatus(status: OutreachEmailStatus, limit?: number): Promise<OutreachEmailRecord[]>;
+    listByStatusForOperator(
+      operatorId: string,
+      status: OutreachEmailStatus,
+      limit?: number,
+    ): Promise<OutreachEmailRecord[]>;
     updateOutreachEmail(id: string, patch: Partial<OutreachEmailRecord>): Promise<void>;
     haltLeadPendingEmails(leadId: string, contactId?: string): Promise<number>;
     recordEvent(input: Omit<EmailEventRecord, "id" | "occurredAt"> & { occurredAt?: string }): Promise<EmailEventRecord>;
     listEventsByLead(leadId: string): Promise<EmailEventRecord[]>;
+    listEventsByOperator(operatorId: string, limit?: number): Promise<EmailEventRecord[]>;
   };
   suppression: {
     add(

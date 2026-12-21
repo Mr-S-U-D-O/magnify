@@ -20,6 +20,42 @@ function safeColor(color: string | undefined, fallback = "#FE8C08"): string {
   return /^#[0-9a-fA-F]{6}$/.test(color.trim()) ? color.trim() : fallback;
 }
 
+function hexLuminance(hex: string): number {
+  const clean = hex.replace("#", "");
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatio(hexA: string, hexB: string): number {
+  const l1 = hexLuminance(hexA);
+  const l2 = hexLuminance(hexB);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function contrastSafeText(hex: string, bgHex = "#FFFFFF", fallback = "#03192A"): string {
+  const safe = safeColor(hex, fallback);
+  if (contrastRatio(safe, bgHex) >= 4.5) return safe;
+  // Warm accent colors (e.g. #FE8C08) darken to accessible amber-ink #9A4A00
+  const r = parseInt(safe.slice(1, 3), 16);
+  const b = parseInt(safe.slice(5, 7), 16);
+  if (r > b + 40 && contrastRatio("#9A4A00", bgHex) >= 4.5) return "#9A4A00";
+  return fallback;
+}
+
+function contrastSafePinFill(hex: string, fallback = "#1D4ED8"): string {
+  const safe = safeColor(hex, fallback);
+  if (contrastRatio(safe, "#FFFFFF") >= 4.5) return safe;
+  const r = parseInt(safe.slice(1, 3), 16);
+  const b = parseInt(safe.slice(5, 7), 16);
+  if (r > b + 40) return "#B45309";
+  return "#03192A";
+}
+
 function statusColor(score: number): string {
   if (score >= 75) return "#15803D";
   if (score >= 50) return "#B45309";
@@ -45,7 +81,7 @@ export function renderScoreDonutSvg(
   <circle cx="55" cy="46" r="${r}" fill="none" stroke="${ringColor}" stroke-width="7.5"
     stroke-dasharray="${dash} ${gap}" stroke-linecap="round" transform="rotate(-90 55 46)" />
   <text x="55" y="45" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="22" font-weight="600" fill="#03192A">${s}</text>
-  <text x="55" y="59" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="500" fill="#64748B">/ 100</text>
+  <text x="55" y="59" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="500" fill="#475569">/ 100</text>
   <rect x="13" y="90" width="84" height="18" rx="4" fill="#EFF6FC" stroke="#DCE7F3" stroke-width="1" />
   <text x="55" y="102" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#03192A">${esc(confidenceLabel)}</text>
 </svg>`;
@@ -113,7 +149,7 @@ export function renderRadarChartSvg(
       const ly = cy + (maxR + 18) * Math.sin(angle);
       const anchor = Math.abs(Math.cos(angle)) < 0.2 ? "middle" : Math.cos(angle) > 0 ? "start" : "end";
       const valText = ax.score !== null ? `${Math.round(ax.score)}` : "N/A";
-      return `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="700" fill="#0B1F3A">${esc(ax.label)} (${valText})</text>`;
+      return `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="600" fill="#0B1F3A">${esc(ax.label)} (${valText})</text>`;
     })
     .join("");
 
@@ -134,9 +170,9 @@ export function renderRadarChartSvg(
   ${labels}
   <g transform="translate(18, 240)">
     <rect x="0" y="0" width="10" height="10" rx="2" fill="${accent}40" stroke="${accent}" stroke-width="1.5" />
-    <text x="15" y="8.5" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="#0B1F3A">Your Site</text>
+    <text x="15" y="8.5" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="#0B1F3A">Your site</text>
     <line x1="80" y1="5" x2="96" y2="5" stroke="#64748B" stroke-width="1.5" stroke-dasharray="3 2" />
-    <text x="101" y="8.5" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="#475569">${rivalAvgPillars ? "Competitor Avg" : "75/100 Target Benchmark"}</text>
+    <text x="101" y="8.5" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="500" fill="#475569">${rivalAvgPillars ? "Competitor avg" : "75/100 target benchmark"}</text>
   </g>
 </svg>`;
 }
@@ -167,26 +203,26 @@ export function renderSpeedWaterfallSvg(
   return `<svg viewBox="0 0 380 120" width="100%" height="114" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Mobile Load Speed Comparison">
   <rect x="${chartLeft}" y="18" width="${chartWidth}" height="74" fill="#F8FAFC" rx="4" />
   <line x1="${targetX.toFixed(1)}" y1="14" x2="${targetX.toFixed(1)}" y2="96" stroke="#15803D" stroke-width="1.5" stroke-dasharray="4 3" />
-  <text x="${targetX.toFixed(1)}" y="11" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="700" fill="#15803D">Google Fast Target (2.5s)</text>
+  <text x="${targetX.toFixed(1)}" y="11" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="600" fill="#15803D">Google Fast Target (2.5s)</text>
 
-  <text x="8" y="42" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="700" fill="#0B1F3A">Your Mobile Site</text>
+  <text x="8" y="42" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="600" fill="#0B1F3A">Your Mobile Site</text>
   ${
     cVal !== null
       ? `<rect x="${chartLeft}" y="29" width="${clientBarW.toFixed(1)}" height="18" rx="3" fill="${clientColor}" />
-         <text x="${Math.min(374, chartLeft + clientBarW + 6).toFixed(1)}" y="42" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="800" fill="${clientColor}">${cVal.toFixed(1)}s</text>`
-      : `<text x="${chartLeft + 8}" y="42" font-family="system-ui,-apple-system,sans-serif" font-size="9" fill="#64748B">Unavailable</text>`
+         <text x="${Math.min(374, chartLeft + clientBarW + 6).toFixed(1)}" y="42" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="600" fill="${clientColor}">${cVal.toFixed(1)}s</text>`
+      : `<text x="${chartLeft + 8}" y="42" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="500" fill="#475569">Unavailable</text>`
   }
 
-  <text x="8" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="600" fill="#475569">${esc((comp1Domain ?? "Top Rival").slice(0, 18))}</text>
+  <text x="8" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="500" fill="#475569">${esc((comp1Domain ?? "Top Rival").slice(0, 18))}</text>
   ${
     rVal !== null
       ? `<rect x="${chartLeft}" y="62" width="${rivalBarW.toFixed(1)}" height="18" rx="3" fill="${rivalColor}" />
-         <text x="${Math.min(374, chartLeft + rivalBarW + 6).toFixed(1)}" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="700" fill="#0B1F3A">${rVal.toFixed(1)}s</text>`
-      : `<text x="${chartLeft + 8}" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9" fill="#64748B">Unavailable</text>`
+         <text x="${Math.min(374, chartLeft + rivalBarW + 6).toFixed(1)}" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="600" fill="#0B1F3A">${rVal.toFixed(1)}s</text>`
+      : `<text x="${chartLeft + 8}" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="500" fill="#475569">Unavailable</text>`
   }
 
-  <text x="${chartLeft}" y="110" font-family="system-ui,-apple-system,sans-serif" font-size="8" fill="#64748B">0s</text>
-  <text x="${chartLeft + chartWidth}" y="110" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8" fill="#64748B">${maxScale.toFixed(0)}s</text>
+  <text x="${chartLeft}" y="110" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#475569">0s</text>
+  <text x="${chartLeft + chartWidth}" y="110" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#475569">${maxScale.toFixed(0)}s</text>
 </svg>`;
 }
 
@@ -210,12 +246,14 @@ export function renderConversionFrictionFunnelSvg(steps: FrictionFunnelStep[]): 
         step.status === "pass" ? "#DCFCE7" : step.status === "warn" ? "#FEF3C7" : "#FEE2E2";
       const stroke =
         step.status === "pass" ? "#15803D" : step.status === "warn" ? "#B45309" : "#B91C1C";
+      const textBadgeColor =
+        step.status === "pass" ? "#14532D" : step.status === "warn" ? "#9A4A00" : "#991B1B";
       const badge = step.status === "pass" ? "Strong" : step.status === "warn" ? "Friction" : "Leak";
 
       return `<g>
         <rect x="${x}" y="${y}" width="${w}" height="26" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="1.1" />
         <text x="${x + 10}" y="${y + 16.5}" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="#03192A">${esc(step.stage)}: <tspan font-weight="400" fill="#334155">${esc(step.detail.slice(0, 32))}</tspan></text>
-        <text x="${x + w - 8}" y="${y + 16.5}" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="7.5" font-weight="600" fill="${stroke}">${badge}</text>
+        <text x="${x + w - 8}" y="${y + 16.5}" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="7.5" font-weight="600" fill="${textBadgeColor}">${badge}</text>
       </g>`;
     })
     .join("");
@@ -233,6 +271,7 @@ export function renderActivityTimelineSvg(
   accentColor = "#1D4ED8",
 ): string {
   const accent = safeColor(accentColor);
+  const textAccent = contrastSafeText(accent, "#F8FAFC", "#9A4A00");
   const sitemapText =
     sitemapDaysAgo !== null ? `Sitemap updated ${sitemapDaysAgo}d ago` : "Sitemap date unknown";
 
@@ -243,8 +282,8 @@ export function renderActivityTimelineSvg(
   <line x1="22" y1="42" x2="338" y2="42" stroke="#CBD5E1" stroke-width="3" stroke-linecap="round" />
   <circle cx="38" cy="42" r="5" fill="${accent}" />
   <circle cx="322" cy="42" r="5" fill="#15803D" />
-  <text x="22" y="25" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="700" fill="#0B1F3A">${esc(firstLabel)} (${monthlyTimeline.length} snapshot${monthlyTimeline.length === 1 ? "" : "s"})</text>
-  <text x="338" y="25" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="700" fill="${accent}">${esc(sitemapText)}</text>
+  <text x="22" y="25" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="600" fill="#0B1F3A">${esc(firstLabel)} (${monthlyTimeline.length} snapshot${monthlyTimeline.length === 1 ? "" : "s"})</text>
+  <text x="338" y="25" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="${textAccent}">${esc(sitemapText)}</text>
 </svg>`;
   }
 
@@ -265,12 +304,12 @@ export function renderActivityTimelineSvg(
   const endMonth = pts[pts.length - 1]?.month ?? "";
 
   return `<svg viewBox="0 0 360 82" width="100%" height="76" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Website Update Activity Timeline">
-  <text x="16" y="13" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="700" fill="#0B1F3A">Archive Cadence (${pts.length} mos)</text>
-  <text x="344" y="13" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="700" fill="${accent}">${esc(sitemapText)}</text>
+  <text x="16" y="13" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="#0B1F3A">Archive cadence (${pts.length} mos)</text>
+  <text x="344" y="13" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="${textAccent}">${esc(sitemapText)}</text>
   <line x1="16" y1="57" x2="344" y2="57" stroke="#CBD5E1" stroke-width="1" />
   ${bars}
-  <text x="16" y="72" font-family="system-ui,-apple-system,sans-serif" font-size="8" fill="#64748B">${esc(startMonth)}</text>
-  <text x="344" y="72" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8" fill="#64748B">${esc(endMonth)}</text>
+  <text x="16" y="72" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#475569">${esc(startMonth)}</text>
+  <text x="344" y="72" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#475569">${esc(endMonth)}</text>
 </svg>`;
 }
 
@@ -310,17 +349,17 @@ export function renderComparisonBarsSvg(
           : "N/A";
 
       return `<g>
-        <text x="6" y="${y + 12}" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="${isHighlight ? "800" : "600"}" fill="${isHighlight ? "#0B1F3A" : "#475569"}">${esc(row.label.slice(0, 21))}</text>
+        <text x="6" y="${y + 12}" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="${isHighlight ? "600" : "500"}" fill="${isHighlight ? "#0B1F3A" : "#475569"}">${esc(row.label.slice(0, 21))}</text>
         <rect x="${labelCol}" y="${y + 2}" width="${barMaxW}" height="12" rx="3" fill="#F1F5F9" />
         ${w > 0 ? `<rect x="${labelCol}" y="${y + 2}" width="${w}" height="12" rx="3" fill="${fill}" />` : ""}
-        <text x="${labelCol + barMaxW + 8}" y="${y + 12}" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="700" fill="#0B1F3A">${esc(valText)}</text>
+        <text x="${labelCol + barMaxW + 8}" y="${y + 12}" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="#0B1F3A">${esc(valText)}</text>
       </g>`;
     })
     .join("");
 
   const height = 34 + items.length * 24;
   return `<svg viewBox="0 0 380 ${height}" width="100%" height="${height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(title)}">
-  <text x="6" y="14" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="800" fill="#0B1F3A">${esc(title)}</text>
+  <text x="6" y="14" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="600" fill="#0B1F3A">${esc(title)}</text>
   ${renderedRows}
 </svg>`;
 }
@@ -344,15 +383,15 @@ export function renderSiteGapDiagramSvg(
         <path d="M 136 ${leftY + 22} C 168 ${leftY + 22}, 168 ${midY}, 198 ${midY}" fill="none" stroke="${accent}" stroke-width="1.4" stroke-dasharray="4 3" />
         <polygon points="198,${midY} 192,${midY - 3} 192,${midY + 3}" fill="${accent}" />
         <rect x="200" y="${ny}" width="172" height="21" rx="4" fill="#FEF3C7" stroke="#D97706" stroke-width="1" />
-        <text x="208" y="${ny + 13.5}" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="700" fill="#0B1F3A">${esc(p.label.slice(0, 24))} <tspan font-weight="500" fill="#64748B">${esc(p.path.slice(0, 16))}</tspan></text>
+        <text x="208" y="${ny + 13.5}" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="#0B1F3A">${esc(p.label.slice(0, 24))} <tspan font-weight="500" fill="#475569">${esc(p.path.slice(0, 16))}</tspan></text>
       </g>`;
     })
     .join("");
 
   return `<svg viewBox="0 0 380 ${height}" width="100%" height="${height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Missing Money Pages Architecture Map">
   <rect x="8" y="${leftY}" width="128" height="44" rx="6" fill="#0B1F3A" />
-  <text x="72" y="${leftY + 19}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="800" fill="#FFFFFF">Your Current Site</text>
-  <text x="72" y="${leftY + 33}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8" fill="#93C5FD">${clientPageCount} sampled/indexed pages</text>
+  <text x="72" y="${leftY + 19}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="600" fill="#FFFFFF">Your current site</text>
+  <text x="72" y="${leftY + 33}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="400" fill="#93C5FD">${clientPageCount} sampled/indexed pages</text>
   ${nodes}
 </svg>`;
 }
@@ -363,6 +402,7 @@ export function renderImpactEffortMatrixSvg(
   accentColor = "#1D4ED8",
 ): string {
   const accent = safeColor(accentColor);
+  const majorPinFill = contrastSafePinFill(accent);
   const items = opportunities.slice(0, 8);
   const left = 36;
   const top = 16;
@@ -388,14 +428,14 @@ export function renderImpactEffortMatrixSvg(
         opp.quadrant === "quick_win"
           ? "#15803D"
           : opp.quadrant === "major_project"
-            ? accent
+            ? majorPinFill
             : opp.quadrant === "fill_in"
               ? "#B45309"
-              : "#64748B";
+              : "#475569";
 
       return `<g>
         <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="9" fill="${color}" stroke="#FFFFFF" stroke-width="1.5" />
-        <text x="${x.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="800" fill="#FFFFFF">${idx + 1}</text>
+        <text x="${x.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="#FFFFFF">${idx + 1}</text>
       </g>`;
     })
     .join("");
@@ -411,11 +451,11 @@ export function renderImpactEffortMatrixSvg(
 
   <text x="${left + 6}" y="${top + 12}" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="600" fill="#15803D">Quick wins</text>
   <text x="${left + width - 6}" y="${top + 12}" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="600" fill="#03192A">Major projects</text>
-  <text x="${left + 6}" y="${top + height - 6}" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#B45309">Fill-ins</text>
-  <text x="${left + width - 6}" y="${top + height - 6}" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#64748B">Long-term</text>
+  <text x="${left + 6}" y="${top + height - 6}" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#9A4A00">Fill-ins</text>
+  <text x="${left + width - 6}" y="${top + height - 6}" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#475569">Long-term</text>
 
-  <text x="${left + width / 2}" y="${top + height + 16}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="700" fill="#475569">Implementation Effort →</text>
-  <text x="14" y="${top + height / 2}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="700" fill="#475569" transform="rotate(-90 14 ${top + height / 2})">Business Impact →</text>
+  <text x="${left + width / 2}" y="${top + height + 16}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="500" fill="#475569">Implementation effort →</text>
+  <text x="14" y="${top + height / 2}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="500" fill="#475569" transform="rotate(-90 14 ${top + height / 2})">Business impact →</text>
   ${pins}
 </svg>`;
 }

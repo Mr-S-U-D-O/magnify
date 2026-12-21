@@ -1,6 +1,5 @@
 /**
- * Sequence 06 — Tier-A `prescreen` Worker Engine, Cloudflare Worker Entrypoint & Single-Operator Auth Gate.
- * See docs/IMPLEMENTATION_PLAN.md (Sequence 06) and ADR-032.
+ * Sequence 06 — PSI leanFieldsProjection, Cloudflare Worker Entrypoint & Single-Operator Auth Gate.
  */
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -9,7 +8,6 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { D1DatabaseLike, D1PreparedStatementLike } from "../src/adapters/cloudflare/d1-repositories.js";
 import { buildPageSpeedApiUrl } from "../src/modules/pagespeed.js";
-import { runPrescreenAudit } from "../src/orchestrator/prescreen.js";
 import {
   createSessionCookieValue,
   verifySessionCookieValue,
@@ -43,7 +41,7 @@ function makeFakeR2() {
   };
 }
 
-describe("Seq06 — PSI leanFieldsProjection & Tier-A Prescreen Engine", () => {
+describe("Seq06 — PSI leanFieldsProjection", () => {
   it("builds a PageSpeed API v5 URL with fields= projection when leanFieldsProjection is true", () => {
     const url = buildPageSpeedApiUrl("https://acme.co.za", "mobile", {
       leanFieldsProjection: true,
@@ -53,61 +51,6 @@ describe("Seq06 — PSI leanFieldsProjection & Tier-A Prescreen Engine", () => {
     expect(fields).toBeTruthy();
     expect(fields).toContain("lighthouseResult.categories");
     expect(fields).toContain("largest-contentful-paint");
-  });
-
-  it("runs edge-safe prescreen audit with <256KB homepage cap, 0 Playwright, 0 SERP", async () => {
-    const hugePadding = "x".repeat(300 * 1024);
-    const html = `<html><head><title>Acme Plumbing</title><meta name="description" content="Cape Town plumbers"><script src="https://www.googletagmanager.com/gtag/js?id=AW-123"></script></head><body><a href="mailto:sarah@acme.co.za">Email</a><a href="tel:+27215550100">Call</a>${hugePadding}</body></html>`;
-
-    const mockFetch: typeof fetch = async (input) => {
-      const url = String(input instanceof Request ? input.url : input);
-      if (url.includes("cloudflare-dns.com")) {
-        if (url.includes("type=MX")) {
-          return new Response(JSON.stringify({ Status: 0, Answer: [{ data: "10 aspmx.l.google.com." }] }));
-        }
-        return new Response(JSON.stringify({ Status: 0, Answer: [{ data: "\"v=spf1 ~all\"" }] }));
-      }
-      if (url.includes("observatory-api.mdn.mozilla.net")) {
-        return new Response(JSON.stringify({ grade: "D", score: 35, tests_passed: 6, tests_failed: 4, tests_quantity: 10 }));
-      }
-      if (url.includes("rdap.org")) {
-        return new Response(JSON.stringify({ events: [{ eventAction: "registration", eventDate: "2019-01-01T00:00:00Z" }] }));
-      }
-      if (url.includes("pagespeedonline")) {
-        return new Response(
-          JSON.stringify({
-            lighthouseResult: {
-              categories: {
-                performance: { score: 0.42 },
-                seo: { score: 0.88 },
-                accessibility: { score: 0.72 },
-                "best-practices": { score: 0.75 },
-              },
-              audits: {
-                "largest-contentful-paint": { numericValue: 5400, displayValue: "5.4 s" },
-                "cumulative-layout-shift": { numericValue: 0.08 },
-                "total-blocking-time": { numericValue: 300 },
-                "first-contentful-paint": { numericValue: 2200 },
-              },
-            },
-          }),
-        );
-      }
-      if (url.endsWith("/robots.txt")) {
-        return new Response("User-agent: *\nAllow: /\n", { status: 200 });
-      }
-      if (url.endsWith("/llms.txt")) {
-        return new Response("not found", { status: 404 });
-      }
-      return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
-    };
-
-    const result = await runPrescreenAudit("https://acme.co.za", { fetchFn: mockFetch });
-    expect(result.tier).toBe("prescreen");
-    expect(result.v3HealthScore.overallScore).toBeGreaterThan(0);
-    expect(result.icpFit.score).toBeGreaterThan(0);
-    expect(result.discoveredContacts.some((c) => c.email === "sarah@acme.co.za")).toBe(true);
-    expect(result.homepageBytesRead).toBeLessThanOrEqual(256 * 1024);
   });
 });
 

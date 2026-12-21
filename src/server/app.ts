@@ -4,7 +4,6 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
-import Papa from "papaparse";
 import { z } from "zod";
 import {
   getBrandingFilePath,
@@ -22,15 +21,20 @@ import {
   runStage4SynthesisAndPdf,
   swapCompetitorAndRecompile,
   updateDualNarrativeAndRecompilePdfs,
-  updateNarrativeAndRecompilePdf,
 } from "../orchestrator/full-audit.js";
-import { ActionableFixSchema, ClientFixCardSchema } from "../synthesis/types.js";
+import { parseEvidenceSummary } from "../outreach/crm-outreach-state.js";
+import { ClientFixCardSchema } from "../synthesis/types.js";
+import { parseLeadsCsv } from "../utils/csv.js";
 import { redactSecrets } from "../utils/http.js";
 import { UnsafeUrlError } from "../utils/url.js";
-import { loadMonthlyUsage, USAGE_CAPS } from "../utils/usage-tracker.js";
+import { loadMonthlyUsage, recordApiUsage, resetMonthlyUsage, USAGE_CAPS } from "../utils/usage-tracker.js";
 import type { StoragePorts } from "../core/ports/repositories.js";
+import type { FullAuditReport } from "../orchestrator/full-audit.js";
+import { loadPromptFile } from "../prompts/prompt-loader.js";
+import { syncCompletedAuditToPorts } from "./audit-sync.js";
 import { createGmailOAuthRoutes } from "./routes/gmail-oauth.js";
 import { createMicrositeRoutes } from "./routes/microsite.js";
+import { createOperatorLoginRoutes } from "./routes/operator-login.js";
 import { createOutreachApiRoutes } from "./routes/outreach-api.js";
 import {
   createTrackingPixelRoutes,
@@ -50,6 +54,7 @@ import {
 import {
   PathTraversalError,
   deleteSavedAudit,
+  getOutputDir,
   listSavedAudits,
   loadSavedAudit,
   resolveAuditPaths,
@@ -61,6 +66,9 @@ const BusinessScopeSchema = z.enum(["local", "national_ecommerce", "auto"]);
 
 const RunAuditSchema = z.object({
   url: z.string().min(1),
+  companyName: z.string().optional(),
+  contactName: z.string().optional(),
+  contactEmail: z.string().optional(),
   keyword: z.string().optional(),
   city: z.string().optional(),
   country: z.string().default("za"),
@@ -87,14 +95,6 @@ const SwapCompetitorSchema = z.object({
   withDomain: z.string().min(1),
   blockReplacedDomain: z.boolean().optional(),
   rerunAi: z.boolean().optional(),
-});
-
-const PatchNarrativeSchema = z.object({
-  headline: z.string().min(1).optional(),
-  executiveVerdict: z.string().min(1).optional(),
-  biggestCompetitiveGap: z.string().min(1).optional(),
-  quickSummaryBullets: z.array(z.string().min(1)).length(3).optional(),
-  priorityFixes: z.array(ActionableFixSchema).length(4).optional(),
 });
 
 const ResynthesizeSchema = z.object({
@@ -170,67 +170,17 @@ const UploadLogoSchema = z.object({
 const SAFE_ASSET_FILENAME_RE = /^[a-zA-Z0-9._-]+\.(jpg|jpeg|png|webp)$/i;
 
 function parseLeadsFromCsvText(csvText: string, defaultCountry: string): AuditJobInput[] {
-  const trimmed = csvText.trim();
-  if (!trimmed) return [];
-
-  const parsed = Papa.parse<Record<string, string>>(trimmed, {
-    header: true,
-    skipEmptyLines: true,
-  });
-
-  const urlKeys = ["website", "site", "url", "domain", "web"];
-  const kwKeys = ["keyword", "category", "type", "service", "niche"];
-  const cityKeys = ["city", "suburb", "town", "location"];
-  const scopeKeys = ["scope", "businessscope", "business_scope"];
-
-  const headerFields = (parsed.meta.fields ?? []).map((f) => f.toLowerCase().trim());
-  const hasRecognizedHeader = headerFields.some((h) => urlKeys.includes(h));
-
-  const parseScope = (raw?: string): AuditJobInput["businessScope"] => {
-    const lower = (raw ?? "").trim().toLowerCase();
-    if (lower === "local" || lower === "national_ecommerce" || lower === "auto") {
-      return lower;
-    }
-    if (lower === "ecommerce" || lower === "national") return "national_ecommerce";
-    return "auto";
-  };
-
-  if (hasRecognizedHeader && parsed.data.length > 0) {
-    const leads: AuditJobInput[] = [];
-    for (const row of parsed.data) {
-      const normRow: Record<string, string> = {};
-      for (const [k, v] of Object.entries(row)) {
-        normRow[k.toLowerCase().trim()] = (v ?? "").trim();
-      }
-      const url = urlKeys.map((k) => normRow[k]).find(Boolean);
-      if (!url) continue;
-      const keyword = kwKeys.map((k) => normRow[k]).find(Boolean);
-      const city = cityKeys.map((k) => normRow[k]).find(Boolean);
-      const scopeRaw = scopeKeys.map((k) => normRow[k]).find(Boolean);
-      leads.push({
-        url,
-        ...(keyword ? { keyword } : {}),
-        ...(city ? { city } : {}),
-        country: defaultCountry,
-        businessScope: parseScope(scopeRaw),
-      });
-      if (leads.length >= 50) break;
-    }
-    return leads;
-  }
-
-  const rows = Papa.parse<string[]>(trimmed, { header: false, skipEmptyLines: true });
-  const leads: AuditJobInput[] = [];
-  for (const cols of rows.data) {
-    const url = (cols[0] ?? "").trim();
-    if (!url || url.toLowerCase() === "url" || url.toLowerCase() === "website") continue;
-    const keyword = (cols[1] ?? "").trim() || undefined;
-    const city = (cols[2] ?? "").trim() || undefined;
-    const scope = parseScope(cols[3]);
-    leads.push({ url, keyword, city, country: defaultCountry, businessScope: scope });
-    if (leads.length >= 50) break;
-  }
-  return leads;
+  const parsed = parseLeadsCsv(csvText, { defaultCountry, maxRows: 50 });
+  return parsed.rows.map((r) => ({
+    url: r.normalizedUrl,
+    ...(r.companyName ? { companyName: r.companyName } : {}),
+    ...(r.contactName ? { contactName: r.contactName } : {}),
+    ...(r.contactEmail ? { contactEmail: r.contactEmail } : {}),
+    ...(r.keyword ? { keyword: r.keyword } : {}),
+    ...(r.city ? { city: r.city } : {}),
+    country: r.country,
+    businessScope: r.businessScope,
+  }));
 }
 
 export interface CreateAppOptions {
@@ -251,6 +201,18 @@ export interface CreateAppOptions {
 export function createApp(options: CreateAppOptions = {}): Hono {
   const app = new Hono();
 
+  // Plain-English terminal request logger for local testing & diagnostics
+  app.use("*", async (c, next) => {
+    const start = Date.now();
+    await next();
+    const ms = Date.now() - start;
+    const status = c.res.status;
+    if (c.req.path.startsWith("/api/") || c.req.path.startsWith("/r/") || c.req.path.startsWith("/unsubscribe/") || status >= 400) {
+      const level = status >= 500 ? "ERROR" : status >= 400 ? "WARN" : "OK";
+      console.log(`[Magnify ${level}] ${c.req.method} ${c.req.path} -> HTTP ${status} (${ms}ms)`);
+    }
+  });
+
   if (options.ports) {
     const ports = options.ports;
     const getOpEmail = () => options.operatorEmail ?? process.env["OPERATOR_EMAIL"] ?? "operator@localhost";
@@ -270,8 +232,89 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         getClientId: getClientId,
         getClientSecret: getClientSecret,
         getTokenSecret: getTokenSecret,
+        getGeminiApiKey: () => process.env["GEMINI_API_KEY"],
+        onGeminiUsage: async (units) => {
+          await recordApiUsage("geminiCalls", units, options.usagePath).catch(() => {});
+        },
+        getReadinessContext: () => ({
+          hasPsiKey: Boolean(process.env["GOOGLE_PAGESPEED_API_KEY"]?.trim()),
+          hasSerpKey: Boolean(
+            (process.env["BRIGHTDATA_API_KEY"]?.trim() && process.env["BRIGHTDATA_SERP_ZONE"]?.trim()) ||
+              process.env["SERPER_API_KEY"]?.trim(),
+          ),
+          hasGeminiKey: Boolean(process.env["GEMINI_API_KEY"]?.trim()),
+          hasTallyUrl: Boolean(process.env["TALLY_QUALIFY_FORM_URL"]?.trim()),
+        }),
+        onOperatorUpdated: async (updatedOp) => {
+          await saveBrandingConfig(
+            {
+              agencyName: updatedOp.agencyName,
+              agencyTagline: updatedOp.agencyTagline ?? "",
+              agencyWebsite: updatedOp.agencyWebsite ?? "",
+              agencyEmail: updatedOp.email,
+              agencyPhone: updatedOp.agencyPhone ?? "",
+              accentColor: updatedOp.accentColor,
+              primaryDark: updatedOp.primaryDark,
+            },
+            options.brandingPath,
+          );
+        },
+        onRunFullAudit: async (lead, op) => {
+          const job = enqueueAuditJob(
+            {
+              url: lead.normalizedUrl,
+              companyName: lead.companyName ?? undefined,
+              keyword: lead.targetKeyword ?? undefined,
+              city: lead.city ?? undefined,
+              country: lead.country || "za",
+              businessScope: lead.businessScope || "auto",
+            },
+            {
+              outputDir: options.outputDir,
+              onJobCompleted: async (report, jobInput) => {
+                await syncCompletedAuditToPorts(ports, report, {
+                  operatorEmail: op.email,
+                  companyName: jobInput.companyName,
+                  contactName: jobInput.contactName,
+                  contactEmail: jobInput.contactEmail,
+                  outputDir: options.outputDir,
+                  appBaseUrl: getAppBase(),
+                  generateEmail1: true,
+                });
+              },
+            },
+          );
+          return { jobId: job.jobId, job };
+        },
+        onDeleteLeadCleanup: async (domain, slugs) => {
+          const targets = Array.from(new Set([domain, ...slugs].filter(Boolean)));
+          for (const t of targets) {
+            await deleteSavedAudit(t, options.outputDir).catch(() => {});
+          }
+        },
+        onResetAllCleanup: async () => {
+          const outDir = getOutputDir(options.outputDir);
+          const entries = await fs.readdir(outDir).catch(() => []);
+          for (const entry of entries) {
+            await fs.rm(path.join(outDir, entry), { recursive: true, force: true }).catch(() => {});
+          }
+          await resetMonthlyUsage().catch(() => {});
+        },
+        loadPromptTemplate: loadPromptFile,
       }),
     );
+
+    if (getClientId() && getClientSecret()) {
+      app.route(
+        "/auth/google",
+        createOperatorLoginRoutes({
+          getOperatorEmail: getOpEmail,
+          getSessionSecret: getTokenSecret,
+          getClientId: getClientId,
+          getClientSecret: getClientSecret,
+        }),
+      );
+    }
 
     app.route(
       "/r",
@@ -349,14 +392,20 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   );
 
   app.onError((err, c) => {
+    const safeMsg = redactSecrets(err.message || "Internal server error");
     if (err instanceof PathTraversalError || err instanceof UnsafeUrlError) {
-      return c.json({ error: redactSecrets(err.message) }, 400);
+      console.warn(`[Magnify WARN] ${c.req.method} ${c.req.path} blocked: ${safeMsg}`);
+      return c.json({ error: safeMsg }, 400);
     }
-    return c.json({ error: redactSecrets(err.message || "Internal server error") }, 500);
+    console.error(`[Magnify ERROR] ${c.req.method} ${c.req.path} failed: ${safeMsg}`);
+    return c.json({ error: safeMsg }, 500);
   });
 
-  // UI Home
-  app.get("/", (c) => c.html(renderDashboardHtml()));
+  // UI Home (always uncached so browser reloads updated SPA scripts immediately)
+  app.get("/", (c) => {
+    c.header("Cache-Control", "no-store, no-cache, must-revalidate");
+    return c.html(renderDashboardHtml());
+  });
 
   // System & Integration Health Status (never returns actual secret key values)
   app.get("/api/system/status", async (c) => {
@@ -406,10 +455,27 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     return c.json({ audits });
   });
 
-  // Start Single Audit Job
+  const onJobCompleted = options.ports
+    ? async (report: FullAuditReport, jobInput: AuditJobInput) => {
+        await syncCompletedAuditToPorts(options.ports!, report, {
+          operatorEmail: options.operatorEmail,
+          companyName: jobInput.companyName,
+          contactName: jobInput.contactName,
+          contactEmail: jobInput.contactEmail,
+          outputDir: options.outputDir,
+          appBaseUrl: options.appBaseUrl,
+          generateEmail1: true,
+        });
+      }
+    : undefined;
+
+  // Start Single Full Audit Job
   app.post("/api/audits/run", zValidator("json", RunAuditSchema), (c) => {
     const input = c.req.valid("json");
-    const job = enqueueAuditJob(input, { outputDir: options.outputDir });
+    const job = enqueueAuditJob(input, {
+      outputDir: options.outputDir,
+      onJobCompleted,
+    });
     return c.json({ jobId: job.jobId, job }, 202);
   });
 
@@ -426,6 +492,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     const { batchId, jobs } = enqueueBatchJobs(leads, {
       outputDir: options.outputDir,
       queueStatePath: options.queueStatePath,
+      onJobCompleted,
     });
     return c.json({ batchId, jobIds: jobs.map((j) => j.jobId), jobs }, 202);
   });
@@ -440,6 +507,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     const resumed = await resumeBatchQueue({
       outputDir: options.outputDir,
       queueStatePath: options.queueStatePath,
+      onJobCompleted,
     });
     if (!resumed) {
       return c.json({ error: "No pending batch items to resume" }, 404);
@@ -460,9 +528,32 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       return c.json({ error: `Audit "${id}" not found` }, 404);
     }
     const paths = resolveAuditPaths(id, options.outputDir);
+    let publicSlug: string | null = paths.id;
+    let micrositeEnabled = true;
+
+    if (options.ports) {
+      let sqlAudit =
+        (await options.ports.audits.getBySlug(paths.id)) ??
+        (await options.ports.audits.getById(paths.id));
+      if (!sqlAudit) {
+        await options.ports.audits.backfillFromOutputDir(options.outputDir);
+        sqlAudit = await options.ports.audits.getBySlug(paths.id);
+      }
+      if (sqlAudit) {
+        publicSlug = sqlAudit.publicSlug ?? paths.id;
+        micrositeEnabled = sqlAudit.micrositeEnabled;
+      }
+    }
+
+    const enrichedReport = {
+      ...report,
+      publicSlug,
+      micrositeEnabled,
+    };
+
     return c.json({
       id: paths.id,
-      report,
+      report: enrichedReport,
       customBlocklist: listCustomBlockedDomains(options.customBlocklistPath),
       pdfUrl: `/api/audits/${encodeURIComponent(paths.id)}/pdf`,
       jsonUrl: `/api/audits/${encodeURIComponent(paths.id)}/json`,
@@ -503,20 +594,17 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     return c.json({ jobId: job.jobId, job }, 202);
   });
 
-  // Serve Rendered HTML Proof for Iframe Preview (legacy or Brief fallback)
+  // Serve Rendered HTML Proof for Iframe Preview (2-page Executive Brief)
   app.get("/api/audits/:id/preview", async (c) => {
     const id = c.req.param("id");
-    const { htmlPath, briefHtmlPath } = resolveAuditPaths(id, options.outputDir);
-    for (const candidate of [htmlPath, briefHtmlPath]) {
-      try {
-        const html = await fs.readFile(candidate, "utf-8");
-        c.header("Cache-Control", "no-store");
-        return c.html(html);
-      } catch {
-        // try fallback
-      }
+    const { briefHtmlPath } = resolveAuditPaths(id, options.outputDir);
+    try {
+      const html = await fs.readFile(briefHtmlPath, "utf-8");
+      c.header("Cache-Control", "no-store");
+      return c.html(html);
+    } catch {
+      return c.text("Preview HTML not generated yet for this audit.", 404);
     }
-    return c.text("Preview HTML not generated yet for this audit.", 404);
   });
 
   // Dual-PDF HTML Previews
@@ -642,33 +730,30 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     }
   });
 
-  // Serve Final PDF Report (legacy or Brief fallback)
+  // Serve 2-Page Executive Brief PDF (default `/pdf` alias)
   app.get("/api/audits/:id/pdf", async (c) => {
     const id = c.req.param("id");
     const inline = c.req.query("inline") === "1";
-    const { pdfPath, briefPdfPath, id: safeId } = resolveAuditPaths(id, options.outputDir);
-    for (const candidate of [pdfPath, briefPdfPath]) {
-      try {
-        const pdfBuf = await fs.readFile(candidate);
-        const disposition = inline
-          ? `inline; filename="${safeId}-magnify-audit.pdf"`
-          : `attachment; filename="${safeId}-magnify-audit.pdf"`;
-        return new Response(pdfBuf, {
-          status: 200,
-          headers: {
-            "Content-Type": "application/pdf",
-            "Content-Disposition": disposition,
-            "Cache-Control": "no-store",
-          },
-        });
-      } catch {
-        // try fallback
-      }
+    const { briefPdfPath, id: safeId } = resolveAuditPaths(id, options.outputDir);
+    try {
+      const pdfBuf = await fs.readFile(briefPdfPath);
+      const disposition = inline
+        ? `inline; filename="${safeId}-magnify-executive-brief.pdf"`
+        : `attachment; filename="${safeId}-magnify-executive-brief.pdf"`;
+      return new Response(pdfBuf, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": disposition,
+          "Cache-Control": "no-store",
+        },
+      });
+    } catch {
+      return c.json({ error: "Executive Brief PDF file not found for this audit" }, 404);
     }
-    return c.json({ error: "PDF file not found for this audit" }, 404);
   });
 
-  // 30-Second Review Gate: Swap Competitor (and optionally block permanently)
+  // Swap Competitor (and optionally block permanently)
   app.post(
     "/api/audits/:id/swap-competitor",
     zValidator("json", SwapCompetitorSchema),
@@ -679,58 +764,35 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       if (!existing) {
         return c.json({ error: `Audit "${id}" not found` }, 404);
       }
-      const { pdfPath } = resolveAuditPaths(id, options.outputDir);
       const updated = await swapCompetitorAndRecompile(existing, {
         replaceDomain: body.replaceDomain,
         withDomain: body.withDomain,
         blockReplacedDomain: body.blockReplacedDomain,
         rerunAi: body.rerunAi ?? true,
-        pdfOut: pdfPath,
         auditId: id,
         outputDir: options.outputDir,
         keepBrowserOpen: true,
       });
       await saveAuditReport(id, updated, options.outputDir);
+      if (options.ports) {
+        await syncCompletedAuditToPorts(options.ports, updated, {
+          operatorEmail: options.operatorEmail,
+          outputDir: options.outputDir,
+          appBaseUrl: options.appBaseUrl,
+          generateEmail1: false,
+        }).catch(() => {});
+      }
       return c.json({
         ok: true,
         report: updated,
-        pageCount: updated.stage4?.pdf?.pageCount ?? null,
-        overflowWarnings: updated.stage4?.pdf?.overflowWarnings ?? [],
+        pageCount: updated.stage4?.pdfArtifacts?.brief?.pageCount ?? updated.stage4?.pdf?.pageCount ?? null,
+        overflowWarnings: updated.stage4?.pdfArtifacts?.brief?.overflowWarnings ?? updated.stage4?.pdf?.overflowWarnings ?? [],
         customBlocklist: listCustomBlockedDomains(options.customBlocklistPath),
       });
     },
   );
 
-  // Inline Narrative Edit + Instant PDF Recompile (~1.5s)
-  app.patch(
-    "/api/audits/:id/narrative",
-    zValidator("json", PatchNarrativeSchema),
-    async (c) => {
-      const id = c.req.param("id");
-      const patch = c.req.valid("json");
-      const existing = await loadSavedAudit(id, options.outputDir);
-      if (!existing) {
-        return c.json({ error: `Audit "${id}" not found` }, 404);
-      }
-      const { pdfPath, id: safeId } = resolveAuditPaths(id, options.outputDir);
-      const { updatedReport, trimmedFields, pdf } = await updateNarrativeAndRecompilePdf(
-        existing,
-        patch,
-        { pdfOut: pdfPath, keepBrowserOpen: true },
-      );
-      await saveAuditReport(id, updatedReport, options.outputDir);
-      return c.json({
-        ok: true,
-        pageCount: pdf.pageCount,
-        overflowWarnings: pdf.overflowWarnings,
-        trimmedFields,
-        pdfUrl: `/api/audits/${encodeURIComponent(safeId)}/pdf`,
-        report: updatedReport,
-      });
-    },
-  );
-
-  // Resynthesize Stage 4 Narrative + PDF from existing Stage 1–3 data
+  // Resynthesize Stage 4 Narrative + Dual PDFs from existing Stage 1–3 data
   app.post(
     "/api/audits/:id/resynthesize",
     zValidator("json", ResynthesizeSchema),
@@ -741,10 +803,9 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       if (!existing) {
         return c.json({ error: `Audit "${id}" not found` }, 404);
       }
-      const { pdfPath, id: safeId } = resolveAuditPaths(id, options.outputDir);
+      const { id: safeId } = resolveAuditPaths(id, options.outputDir);
       const stage4 = await runStage4SynthesisAndPdf(existing, {
         noAi: Boolean(noAi),
-        pdfOut: pdfPath,
         auditId: safeId,
         outputDir: options.outputDir,
         keepBrowserOpen: true,
@@ -755,10 +816,18 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         stage4,
       };
       await saveAuditReport(id, updated, options.outputDir);
+      if (options.ports) {
+        await syncCompletedAuditToPorts(options.ports, updated, {
+          operatorEmail: options.operatorEmail,
+          outputDir: options.outputDir,
+          appBaseUrl: options.appBaseUrl,
+          generateEmail1: false,
+        }).catch(() => {});
+      }
       return c.json({
         ok: true,
-        pageCount: stage4.pdf?.pageCount ?? null,
-        overflowWarnings: stage4.pdf?.overflowWarnings ?? [],
+        pageCount: stage4.pdfArtifacts?.brief?.pageCount ?? stage4.pdf?.pageCount ?? null,
+        overflowWarnings: stage4.pdfArtifacts?.brief?.overflowWarnings ?? stage4.pdf?.overflowWarnings ?? [],
         report: updated,
       });
     },
@@ -782,6 +851,18 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       };
       const updated = { ...existing, workflow };
       await saveAuditReport(id, updated, options.outputDir);
+      if (options.ports) {
+        const sqlAudit =
+          (await options.ports.audits.getBySlug(id)) ??
+          (await options.ports.audits.getById(id));
+        if (sqlAudit) {
+          const summary = parseEvidenceSummary(sqlAudit.evidenceSummaryJson);
+          summary["workflow"] = workflow;
+          await options.ports.audits.update(sqlAudit.id, {
+            evidenceSummaryJson: JSON.stringify(summary),
+          });
+        }
+      }
       return c.json({ ok: true, workflow });
     },
   );
@@ -879,6 +960,14 @@ export function createApp(options: CreateAppOptions = {}): Hono {
           keepBrowserOpen: true,
         });
       await saveAuditReport(id, updatedReport, options.outputDir);
+      if (options.ports) {
+        await syncCompletedAuditToPorts(options.ports, updatedReport, {
+          operatorEmail: options.operatorEmail,
+          outputDir: options.outputDir,
+          appBaseUrl: options.appBaseUrl,
+          generateEmail1: false,
+        }).catch(() => {});
+      }
       return c.json({
         ok: true,
         dualNarrative,

@@ -56,8 +56,6 @@ export class PathTraversalError extends Error {
 export function resolveAuditPaths(id: string, outputDir?: string): {
   id: string;
   jsonPath: string;
-  htmlPath: string;
-  pdfPath: string;
   briefPdfPath: string;
   briefHtmlPath: string;
   dossierPdfPath: string;
@@ -79,8 +77,6 @@ export function resolveAuditPaths(id: string, outputDir?: string): {
   return {
     id: safeId,
     jsonPath: ensureContained(`${safeId}-full.json`),
-    htmlPath: ensureContained(`${safeId}-audit.html`),
-    pdfPath: ensureContained(`${safeId}-audit.pdf`),
     briefPdfPath: ensureContained(`${safeId}-executive-brief.pdf`),
     briefHtmlPath: ensureContained(`${safeId}-executive-brief.html`),
     dossierPdfPath: ensureContained(`${safeId}-full-dossier.pdf`),
@@ -105,14 +101,12 @@ export async function listSavedAudits(outputDir?: string): Promise<SavedAuditSum
         const report = JSON.parse(raw) as FullAuditReport;
         if (!report?.stage1?.target?.registrableDomain || !report?.stage2?.query) continue;
 
-        const pdfPath = path.join(baseDir, `${id}-audit.pdf`);
-        const htmlPath = path.join(baseDir, `${id}-audit.html`);
         const briefPdfPath = path.join(baseDir, `${id}-executive-brief.pdf`);
+        const briefHtmlPath = path.join(baseDir, `${id}-executive-brief.html`);
         const dossierPdfPath = path.join(baseDir, `${id}-full-dossier.pdf`);
         const assetsDir = path.join(baseDir, `${id}-assets`);
-        const hasPdf = fs.existsSync(pdfPath);
-        const hasHtml = fs.existsSync(htmlPath);
         const hasBriefPdf = fs.existsSync(briefPdfPath);
+        const hasHtml = fs.existsSync(briefHtmlPath);
         const hasDossierPdf = fs.existsSync(dossierPdfPath);
         const hasAssets = fs.existsSync(assetsDir);
 
@@ -134,10 +128,10 @@ export async function listSavedAudits(outputDir?: string): Promise<SavedAuditSum
           country: report.stage2.query.country,
           healthScore: report.stage1.healthScore.overallScore,
           confidence: report.stage1.healthScore.confidence,
-          hasPdf: hasPdf || hasBriefPdf,
+          hasPdf: hasBriefPdf,
           hasHtml,
-          pageCount: report.stage4?.pdf?.pageCount ?? (hasPdf ? 2 : null),
-          overflowCount: report.stage4?.pdf?.overflowWarnings.length ?? 0,
+          pageCount: report.stage4?.pdfArtifacts?.brief?.pageCount ?? report.stage4?.pdf?.pageCount ?? (hasBriefPdf ? 2 : null),
+          overflowCount: report.stage4?.pdfArtifacts?.brief?.overflowWarnings.length ?? report.stage4?.pdf?.overflowWarnings.length ?? 0,
           warningsCount: report.stage4?.warnings.length ?? 0,
           competitorCount: report.stage3?.competitors.length ?? 0,
           clientDisplayName,
@@ -191,8 +185,6 @@ export async function deleteSavedAudit(
   const {
     id: safeId,
     jsonPath,
-    htmlPath,
-    pdfPath,
     briefPdfPath,
     briefHtmlPath,
     dossierPdfPath,
@@ -202,8 +194,6 @@ export async function deleteSavedAudit(
   let existed = false;
   for (const filePath of [
     jsonPath,
-    htmlPath,
-    pdfPath,
     briefPdfPath,
     briefHtmlPath,
     dossierPdfPath,

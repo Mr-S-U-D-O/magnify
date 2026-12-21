@@ -180,6 +180,18 @@ const mapOutreachEmail = (r: Record<string, unknown>): OutreachEmailRecord => ({
   updatedAt: String(r["updated_at"]),
 });
 
+const mapEmailEvent = (r: Record<string, unknown>): EmailEventRecord => ({
+  id: String(r["id"]),
+  outreachEmailId: r["outreach_email_id"] ? String(r["outreach_email_id"]) : null,
+  leadId: String(r["lead_id"]),
+  auditId: r["audit_id"] ? String(r["audit_id"]) : null,
+  eventType: r["event_type"] as EmailEventRecord["eventType"],
+  userAgent: r["user_agent"] ? String(r["user_agent"]) : null,
+  ipHash: r["ip_hash"] ? String(r["ip_hash"]) : null,
+  metadataJson: r["metadata_json"] ? String(r["metadata_json"]) : null,
+  occurredAt: String(r["occurred_at"]),
+});
+
 export function buildSqlStoragePorts(
   db: SqlDriver,
   artifacts: ArtifactStore,
@@ -382,7 +394,26 @@ export function buildSqlStoragePorts(
           sql += " AND icp_tier = ?";
           params.push(filter.icpTier);
         }
+        const q = filter?.q?.trim().toLowerCase();
+        if (q) {
+          const like = `%${q}%`;
+          sql +=
+            " AND (LOWER(registrable_domain) LIKE ? OR LOWER(COALESCE(company_name, '')) LIKE ? OR LOWER(COALESCE(target_keyword, '')) LIKE ? OR LOWER(COALESCE(city, '')) LIKE ?)";
+          params.push(like, like, like, like);
+        }
         sql += " ORDER BY updated_at DESC";
+        if (filter?.limit !== undefined) {
+          const safeLimit = Math.max(1, Math.min(1000, Math.floor(filter.limit)));
+          sql += " LIMIT ?";
+          params.push(safeLimit);
+          if (filter.offset !== undefined) {
+            sql += " OFFSET ?";
+            params.push(Math.max(0, Math.floor(filter.offset)));
+          }
+        } else if (filter?.offset !== undefined) {
+          sql += " LIMIT -1 OFFSET ?";
+          params.push(Math.max(0, Math.floor(filter.offset)));
+        }
         return (await db.all(sql, params)).map(mapLead);
       },
       async update(id, patch) {
@@ -410,6 +441,44 @@ export function buildSqlStoragePorts(
           );
         }
         return mapLead((await db.first("SELECT * FROM leads WHERE id = ?", [id]))!);
+      },
+      async delete(id) {
+        await db.run("DELETE FROM email_events WHERE lead_id = ?", [id]);
+        await db.run("DELETE FROM outreach_emails WHERE lead_id = ?", [id]);
+        await db.run("DELETE FROM deals WHERE lead_id = ?", [id]);
+        await db.run("DELETE FROM notifications WHERE lead_id = ?", [id]);
+        await db.run(
+          "DELETE FROM audit_artifacts WHERE audit_id IN (SELECT id FROM audits WHERE lead_id = ?)",
+          [id],
+        );
+        await db.run("DELETE FROM audits WHERE lead_id = ?", [id]);
+        await db.run("DELETE FROM lead_contacts WHERE lead_id = ?", [id]);
+        await db.run("DELETE FROM leads WHERE id = ?", [id]);
+      },
+      async resetAll(operatorId) {
+        await db.run(
+          "DELETE FROM email_events WHERE lead_id IN (SELECT id FROM leads WHERE operator_id = ?)",
+          [operatorId],
+        );
+        await db.run(
+          "DELETE FROM outreach_emails WHERE lead_id IN (SELECT id FROM leads WHERE operator_id = ?)",
+          [operatorId],
+        );
+        await db.run("DELETE FROM deals WHERE operator_id = ?", [operatorId]);
+        await db.run("DELETE FROM notifications WHERE operator_id = ?", [operatorId]);
+        await db.run(
+          "DELETE FROM audit_artifacts WHERE audit_id IN (SELECT id FROM audits WHERE lead_id IN (SELECT id FROM leads WHERE operator_id = ?))",
+          [operatorId],
+        );
+        await db.run(
+          "DELETE FROM audits WHERE lead_id IN (SELECT id FROM leads WHERE operator_id = ?)",
+          [operatorId],
+        );
+        await db.run(
+          "DELETE FROM lead_contacts WHERE lead_id IN (SELECT id FROM leads WHERE operator_id = ?)",
+          [operatorId],
+        );
+        await db.run("DELETE FROM leads WHERE operator_id = ?", [operatorId]);
       },
       async setLatestAudit(leadId, auditId, healthScore, archetypeId) {
         await db.run(
@@ -470,6 +539,16 @@ export function buildSqlStoragePorts(
         );
         return rows.map(mapContact);
       },
+      async listContactsByOperator(operatorId) {
+        const rows = await db.all(
+          `SELECT lc.* FROM lead_contacts lc
+           INNER JOIN leads l ON l.id = lc.lead_id
+           WHERE l.operator_id = ?
+           ORDER BY lc.lead_id ASC, lc.is_primary DESC, lc.created_at ASC`,
+          [operatorId],
+        );
+        return rows.map(mapContact);
+      },
       async updateContact(contactId, patch) {
         const m: Record<string, SqlParam> = {};
         if (patch.verificationStatus !== undefined) m["verification_status"] = patch.verificationStatus;
@@ -491,8 +570,9 @@ export function buildSqlStoragePorts(
       async create(input) {
         const id = newUlid();
         const ts = now();
+        const reviewedAt = input.status === "completed" ? ts : null;
         await db.run(
-          `INSERT INTO audits (id, lead_id, tier, status, v2_health_score, v3_health_score, confidence, archetype_id, top_competitor_domain, report_r2_key, evidence_summary_json, public_slug, delta_vs_previous_json, duration_ms, created_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO audits (id, lead_id, tier, status, v2_health_score, v3_health_score, confidence, archetype_id, top_competitor_domain, report_r2_key, evidence_summary_json, public_slug, microsite_enabled, delta_vs_previous_json, duration_ms, reviewed_by_operator_at, created_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             id,
             input.leadId,
@@ -506,8 +586,10 @@ export function buildSqlStoragePorts(
             input.reportR2Key ?? null,
             input.evidenceSummaryJson ?? null,
             input.publicSlug ?? null,
+            1,
             input.deltaVsPreviousJson ?? null,
             input.durationMs ?? null,
+            reviewedAt,
             ts,
             ts,
           ],
@@ -526,6 +608,28 @@ export function buildSqlStoragePorts(
         const rows = await db.all(
           "SELECT * FROM audits WHERE lead_id = ? ORDER BY created_at DESC",
           [leadId],
+        );
+        return rows.map(mapAudit);
+      },
+      async listLatestByOperator(operatorId) {
+        const rows = await db.all(
+          `SELECT a.* FROM audits a
+           INNER JOIN leads l ON l.id = a.lead_id
+           WHERE l.operator_id = ?
+             AND (
+               l.latest_audit_id = a.id
+               OR (
+                 l.latest_audit_id IS NULL
+                 AND a.id = (
+                   SELECT a2.id FROM audits a2
+                   WHERE a2.lead_id = l.id
+                   ORDER BY a2.created_at DESC, a2.id DESC
+                   LIMIT 1
+                 )
+               )
+             )
+           ORDER BY a.created_at DESC`,
+          [operatorId],
         );
         return rows.map(mapAudit);
       },
@@ -843,10 +947,35 @@ export function buildSqlStoragePorts(
         );
         return rows.map(mapOutreachEmail);
       },
+      async listOutreachByOperator(operatorId, limit) {
+        let sql = `SELECT oe.* FROM outreach_emails oe
+           INNER JOIN leads l ON l.id = oe.lead_id
+           WHERE l.operator_id = ?
+           ORDER BY oe.created_at DESC, oe.id DESC`;
+        const params: SqlParam[] = [operatorId];
+        if (limit !== undefined) {
+          sql += " LIMIT ?";
+          params.push(Math.max(1, Math.floor(limit)));
+        }
+        const rows = await db.all(sql, params);
+        return rows.map(mapOutreachEmail);
+      },
       async listByStatus(status: OutreachEmailStatus, limit = 50) {
         const rows = await db.all(
           "SELECT * FROM outreach_emails WHERE status = ? ORDER BY scheduled_for ASC, created_at ASC LIMIT ?",
           [status, limit],
+        );
+        return rows.map(mapOutreachEmail);
+      },
+      async listByStatusForOperator(operatorId, status, limit = 50) {
+        const safeLimit = Math.max(1, Math.floor(limit));
+        const rows = await db.all(
+          `SELECT oe.* FROM outreach_emails oe
+           INNER JOIN campaigns c ON c.id = oe.campaign_id
+           WHERE c.operator_id = ? AND oe.status = ?
+           ORDER BY oe.scheduled_for ASC, oe.created_at ASC
+           LIMIT ?`,
+          [operatorId, status, safeLimit],
         );
         return rows.map(mapOutreachEmail);
       },
@@ -912,17 +1041,20 @@ export function buildSqlStoragePorts(
           "SELECT * FROM email_events WHERE lead_id = ? ORDER BY occurred_at DESC",
           [leadId],
         );
-        return rows.map((r) => ({
-          id: String(r["id"]),
-          outreachEmailId: r["outreach_email_id"] ? String(r["outreach_email_id"]) : null,
-          leadId: String(r["lead_id"]),
-          auditId: r["audit_id"] ? String(r["audit_id"]) : null,
-          eventType: r["event_type"] as EmailEventRecord["eventType"],
-          userAgent: r["user_agent"] ? String(r["user_agent"]) : null,
-          ipHash: r["ip_hash"] ? String(r["ip_hash"]) : null,
-          metadataJson: r["metadata_json"] ? String(r["metadata_json"]) : null,
-          occurredAt: String(r["occurred_at"]),
-        }));
+        return rows.map(mapEmailEvent);
+      },
+      async listEventsByOperator(operatorId, limit) {
+        let sql = `SELECT ee.* FROM email_events ee
+           INNER JOIN leads l ON l.id = ee.lead_id
+           WHERE l.operator_id = ?
+           ORDER BY ee.occurred_at DESC, ee.id DESC`;
+        const params: SqlParam[] = [operatorId];
+        if (limit !== undefined) {
+          sql += " LIMIT ?";
+          params.push(Math.max(1, Math.floor(limit)));
+        }
+        const rows = await db.all(sql, params);
+        return rows.map(mapEmailEvent);
       },
     },
 

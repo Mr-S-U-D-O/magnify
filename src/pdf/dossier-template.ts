@@ -85,6 +85,35 @@ function renderDossierFixCompact(fix: ClientFixCard, idx: number, accentColor: s
   </div>`;
 }
 
+function validAssetSrc(src: string | null | undefined): string | null {
+  if (typeof src !== "string") return null;
+  const trimmed = src.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("data:image/") || trimmed.startsWith("/")) return trimmed;
+  return null;
+}
+
+const COMPACT_DOSSIER_STYLES = `
+  table.clean thead { display: table-header-group; }
+  table.clean th { white-space: nowrap; }
+  table.clean tr { break-inside: avoid; }
+  .card, .card-band { break-inside: avoid; }
+  body.pdf-compact-recovery { font-size: 8.2px !important; line-height: 1.26 !important; }
+  body.pdf-compact-recovery .page { padding: 7mm 10mm !important; }
+  body.pdf-compact-recovery .page-body { gap: 4.5px !important; }
+  body.pdf-compact-recovery .masthead-rule { margin-bottom: 4px !important; }
+  body.pdf-compact-recovery .page-header { padding-bottom: 4px !important; }
+  body.pdf-compact-recovery .section-title { font-size: 9.4px !important; margin-bottom: 2.5px !important; }
+  body.pdf-compact-recovery .card,
+  body.pdf-compact-recovery .card-band { padding: 4.5px 7px !important; }
+  body.pdf-compact-recovery .browser-frame img { max-height: 162px !important; }
+  body.pdf-compact-recovery .phone-frame img { max-height: 156px !important; }
+  body.pdf-compact-recovery svg { max-height: 155px !important; }
+  body.pdf-compact-recovery table.clean th,
+  body.pdf-compact-recovery table.clean td { padding: 2.5px 4.5px !important; font-size: 7.3px !important; }
+  body.pdf-compact-recovery .snippet { font-size: 6.7px !important; padding: 2.5px 5px !important; margin-top: 2px !important; }
+`;
+
 export function renderFullDossierHtml(params: {
   report: FullAuditReport;
   bundle: VerifiedEvidenceBundle;
@@ -125,8 +154,13 @@ export function renderFullDossierHtml(params: {
   }));
   const brandColors = v3?.brandProfile?.brandColors ?? [];
 
-  const desktopImg = assets.desktopAnnotated ?? assets.desktopHero;
-  const mobileImg = assets.mobileAnnotated ?? assets.mobileHero;
+  const safeLogo = validAssetSrc(logoDataUri);
+  const desktopImg = validAssetSrc(assets.desktopAnnotated) ?? validAssetSrc(assets.desktopHero);
+  const mobileImg = validAssetSrc(assets.mobileAnnotated) ?? validAssetSrc(assets.mobileHero);
+  const desktopHeroImg = validAssetSrc(assets.desktopHero);
+  const comp1Img = validAssetSrc(assets.competitor1Desktop);
+  const crop1Img = validAssetSrc(assets.crop1);
+  const crop2Img = validAssetSrc(assets.crop2);
   const hasAnyVisual = Boolean(desktopImg || mobileImg);
   const annotations = (v3?.visualAnnotations ?? []).slice(0, 4);
 
@@ -217,7 +251,7 @@ export function renderFullDossierHtml(params: {
 <head>
   <meta charset="utf-8" />
   <title>${esc(clientName)} — Growth Dossier</title>
-  <style>${buildSharedPdfStyles(branding)}</style>
+  <style>${buildSharedPdfStyles(branding)}${COMPACT_DOSSIER_STYLES}</style>
 </head>
 <body>
 
@@ -237,7 +271,7 @@ export function renderFullDossierHtml(params: {
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:10px;">
-            ${renderAgencyMark(branding, logoDataUri)}
+            ${renderAgencyMark(branding, safeLogo)}
             ${renderScoreDonutSvg(score, confLabel, branding.accentColor)}
           </div>
         </div>
@@ -300,7 +334,7 @@ export function renderFullDossierHtml(params: {
   <!-- PAGE 2: WEBSITE INTERFACE, UX & CONVERSION TEARDOWN -->
   <section class="page">
     <div class="page-body">
-      ${pageHeader(clientName, bundle.prospectDomain, "Website interface, UX & conversion teardown", branding, logoDataUri)}
+      ${pageHeader(clientName, bundle.prospectDomain, "Website interface, UX & conversion teardown", branding, safeLogo)}
       <div class="card-band" style="padding:6px 9px;font-size:8.5px;color:#0F172A;">${esc(dual.dossier.uxTeardownNarrative)}</div>
 
       ${
@@ -330,10 +364,10 @@ export function renderFullDossierHtml(params: {
               : `<div style="font-size:8px;color:#64748B;">No visual annotations recorded for this capture.</div>`
           }
           ${
-            assets.crop1 || assets.crop2
+            crop1Img || crop2Img
               ? `<div style="display:flex;gap:6px;margin-top:6px;">
-                  ${assets.crop1 ? `<img src="${assets.crop1}" alt="Element crop" style="height:44px;width:48%;object-fit:cover;border:1px solid #CBD5E1;border-radius:4px;" />` : ""}
-                  ${assets.crop2 ? `<img src="${assets.crop2}" alt="Element crop" style="height:44px;width:48%;object-fit:cover;border:1px solid #CBD5E1;border-radius:4px;" />` : ""}
+                  ${crop1Img ? `<img src="${crop1Img}" alt="Element crop" style="height:44px;width:48%;object-fit:cover;border:1px solid #CBD5E1;border-radius:4px;" />` : ""}
+                  ${crop2Img ? `<img src="${crop2Img}" alt="Element crop" style="height:44px;width:48%;object-fit:cover;border:1px solid #CBD5E1;border-radius:4px;" />` : ""}
                 </div>`
               : ""
           }
@@ -372,7 +406,7 @@ export function renderFullDossierHtml(params: {
   <!-- PAGE 3: SPEED, MOBILE DROP-OFF & CORE WEB VITALS DIAGNOSTICS -->
   <section class="page">
     <div class="page-body">
-      ${pageHeader(clientName, bundle.prospectDomain, "Website speed, mobile load & asset diagnostics", branding, logoDataUri)}
+      ${pageHeader(clientName, bundle.prospectDomain, "Website speed, mobile load & asset diagnostics", branding, safeLogo)}
       <div class="card-band" style="padding:7px 9px;font-size:8.6px;color:#0F172A;">${esc(dual.dossier.speedNarrative)}</div>
 
       <div style="display:grid;grid-template-columns:repeat(${crux ? 4 : 3},1fr);gap:7px;">
@@ -420,7 +454,7 @@ export function renderFullDossierHtml(params: {
                     .map(
                       (c) => `<tr>
                         <td style="font-weight:500;">${esc(c.title)}</td>
-                        <td style="font-family:monospace;font-size:7.5px;color:#475569;">${esc(c.topAsset ?? "Page-wide")}</td>
+                        <td style="font-family:monospace;font-size:7.5px;color:#475569;overflow-wrap:anywhere;">${esc(c.topAsset ?? "Page-wide")}</td>
                         <td>${c.overallSavingsMs ? `${(c.overallSavingsMs / 1000).toFixed(2)}s` : "—"}</td>
                         <td>${c.wastedBytes ? `${Math.round(c.wastedBytes / 1024)} KB` : "—"}</td>
                       </tr>`,
@@ -438,7 +472,7 @@ export function renderFullDossierHtml(params: {
   <!-- PAGE 4: ONLINE ACTIVITY, BRAND, SOCIAL & REPUTATION FOOTPRINT -->
   <section class="page">
     <div class="page-body">
-      ${pageHeader(clientName, bundle.prospectDomain, "Online activity, brand, social & reputation footprint", branding, logoDataUri)}
+      ${pageHeader(clientName, bundle.prospectDomain, "Online activity, brand, social & reputation footprint", branding, safeLogo)}
       <div class="card-band" style="padding:7px 9px;font-size:8.6px;color:#0F172A;">${esc(dual.dossier.onlineActivityNarrative)}</div>
 
       ${
@@ -533,20 +567,28 @@ export function renderFullDossierHtml(params: {
   <!-- PAGE 5: SEARCH VISIBILITY & HEAD-TO-HEAD COMPETITOR SHOWDOWN -->
   <section class="page">
     <div class="page-body">
-      ${pageHeader(clientName, bundle.prospectDomain, "Search visibility & competitor showdown", branding, logoDataUri)}
+      ${pageHeader(clientName, bundle.prospectDomain, "Search visibility & competitor showdown", branding, safeLogo)}
       <div class="card-band" style="padding:7px 9px;font-size:8.6px;color:#0F172A;">${esc(dual.dossier.competitorShowdownNarrative)}</div>
 
       ${
-        assets.desktopHero || assets.competitor1Desktop
-          ? `<div class="grid-2" style="gap:10px;">
-              <div>
-                <div style="font-size:8px;font-weight:600;color:${branding.primaryDark};margin-bottom:3px;">Your site (${esc(bundle.prospectDomain)})</div>
-                ${renderDesktopMockup(assets.desktopHero, bundle.prospectDomain, 138, serp.googleRank ? `Google #${serp.googleRank}` : "Unranked")}
-              </div>
-              <div>
-                <div style="font-size:8px;font-weight:600;color:#475569;margin-bottom:3px;">Top rival (${esc(comp1?.domain ?? "Competitor #1")})</div>
-                ${renderDesktopMockup(assets.competitor1Desktop, comp1?.domain ?? "Competitor #1", 138, comp1?.googleRank !== null && comp1?.googleRank !== undefined ? `Google #${comp1.googleRank}` : "Rival")}
-              </div>
+        desktopHeroImg || comp1Img
+          ? `<div class="${desktopHeroImg && comp1Img ? "grid-2" : ""}" style="gap:10px;">
+              ${
+                desktopHeroImg
+                  ? `<div>
+                      <div style="font-size:8px;font-weight:600;color:${branding.primaryDark};margin-bottom:3px;">Your site (${esc(bundle.prospectDomain)})</div>
+                      ${renderDesktopMockup(desktopHeroImg, bundle.prospectDomain, 138, serp.googleRank ? `Google #${serp.googleRank}` : "Unranked")}
+                    </div>`
+                  : ""
+              }
+              ${
+                comp1Img
+                  ? `<div>
+                      <div style="font-size:8px;font-weight:600;color:#475569;margin-bottom:3px;">Top rival (${esc(comp1?.domain ?? "Competitor #1")})</div>
+                      ${renderDesktopMockup(comp1Img, comp1?.domain ?? "Competitor #1", 138, comp1?.googleRank !== null && comp1?.googleRank !== undefined ? `Google #${comp1.googleRank}` : "Rival")}
+                    </div>`
+                  : ""
+              }
             </div>`
           : ""
       }
@@ -606,7 +648,7 @@ export function renderFullDossierHtml(params: {
   <!-- PAGE 6: MULTI-PAGE TECHNICAL SEO, EMAIL SECURITY & AI VISIBILITY -->
   <section class="page">
     <div class="page-body">
-      ${pageHeader(clientName, bundle.prospectDomain, "Multi-page technical SEO, email security & AI visibility", branding, logoDataUri)}
+      ${pageHeader(clientName, bundle.prospectDomain, "Multi-page technical SEO, email security & AI visibility", branding, safeLogo)}
       <div class="card-band" style="padding:7px 9px;font-size:8.6px;color:#0F172A;">${esc(dual.dossier.technicalAndAiNarrative)}</div>
 
       <div class="card" style="padding:7px 9px;">
@@ -624,7 +666,7 @@ export function renderFullDossierHtml(params: {
                   ${crawledPages
                     .map(
                       (p) => `<tr>
-                        <td style="font-family:monospace;font-size:7.6px;">${esc(p.path)}</td>
+                        <td style="font-family:monospace;font-size:7.6px;overflow-wrap:anywhere;">${esc(p.path)}</td>
                         <td><span class="pill ${p.statusCode >= 400 ? "pill-critical" : "pill-quick"}">${p.statusCode}</span></td>
                         <td>${p.wordCount}</td>
                         <td>${p.h1Count}</td>
@@ -668,7 +710,7 @@ export function renderFullDossierHtml(params: {
   <!-- PAGE 7: BUYER DEMAND & MISSING MONEY PAGES BLUEPRINT -->
   <section class="page">
     <div class="page-body">
-      ${pageHeader(clientName, bundle.prospectDomain, "Buyer demand & missing commercial pages", branding, logoDataUri)}
+      ${pageHeader(clientName, bundle.prospectDomain, "Buyer demand & missing commercial pages", branding, safeLogo)}
       <div class="card-band" style="padding:7px 9px;font-size:8.6px;color:#0F172A;">${esc(dual.dossier.buyerDemandNarrative)}</div>
 
       ${
@@ -693,7 +735,7 @@ export function renderFullDossierHtml(params: {
                         <td style="font-weight:500;">${esc(g.topicLabel)}</td>
                         <td>${esc(g.category.replace("_", " "))}</td>
                         <td><span class="pill ${g.priority === "high" ? "pill-high" : "pill-accent"}">${g.priority === "high" ? "High" : "Medium"}</span></td>
-                        <td style="font-size:7.5px;color:#475569;">${esc(g.competitorExamples.slice(0, 2).map((e) => `${e.domain}${e.path}`).join(", "))}</td>
+                        <td style="font-size:7.5px;color:#475569;overflow-wrap:anywhere;">${esc(g.competitorExamples.slice(0, 2).map((e) => `${e.domain}${e.path}`).join(", "))}</td>
                       </tr>`,
                     )
                     .join("")}
@@ -731,7 +773,7 @@ export function renderFullDossierHtml(params: {
   <!-- PAGE 8: 30-60-90 DAY ACTION ROADMAP & IMPACT/EFFORT MATRIX -->
   <section class="page">
     <div class="page-body">
-      ${pageHeader(clientName, bundle.prospectDomain, "30-60-90 day prioritized action roadmap", branding, logoDataUri)}
+      ${pageHeader(clientName, bundle.prospectDomain, "30-60-90 day prioritized action roadmap", branding, safeLogo)}
 
       <div style="display:grid;grid-template-columns:46% 52%;gap:2%;align-items:center;">
         <div class="card" style="padding:6px;">

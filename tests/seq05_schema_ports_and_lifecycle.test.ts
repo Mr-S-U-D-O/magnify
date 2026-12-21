@@ -82,7 +82,7 @@ describe("Seq05 — 0001_init.sql Schema & LocalSqliteAdapter", () => {
 
     const a1 = await ports.audits.create({
       leadId: lead.id,
-      tier: "prescreen",
+      tier: "full_deep",
       status: "completed",
       v3HealthScore: 44,
       publicSlug: newUlid().toLowerCase(),

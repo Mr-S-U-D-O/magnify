@@ -1,7 +1,9 @@
 import { z } from "zod";
+import { DEFAULT_PROMPTS } from "../prompts/default-prompts.js";
+import { loadPromptFile } from "../prompts/prompt-loader.js";
 import type { BrowserReconData } from "../types/audit.js";
 import { getCached, setCached, TTL_48H_MS } from "../utils/cache.js";
-import { fetchWithTimeout } from "../utils/http.js";
+import { callGeminiJson } from "../utils/gemini-client.js";
 import { recordApiUsage } from "../utils/usage-tracker.js";
 import type {
   CompetitorClassification,
@@ -11,7 +13,6 @@ import type {
 
 const CACHE_SOURCE = "serp-verifier";
 const TIMEOUT_MS = 18_000;
-const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 export interface RawSerpCandidateForVerification {
   domain: string;
@@ -32,6 +33,8 @@ export interface ProspectVerificationProfile {
   navLabels: string[];
   businessScope: ResolvedBusinessScope;
   targetQuery: string;
+  city?: string;
+  country?: string;
 }
 
 export interface VerifiedCandidateEvaluation {
@@ -99,11 +102,23 @@ const EDITORIAL_CUES = [
   "article",
 ];
 
+function normalizeDomainKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .replace(/^www\./, "")
+    .replace(/\.+$/, "");
+}
+
 export function buildProspectProfile(params: {
   domain: string;
   browserRecon?: BrowserReconData | null;
   businessScope: ResolvedBusinessScope;
   targetQuery: string;
+  city?: string;
+  country?: string;
 }): ProspectVerificationProfile {
   const br = params.browserRecon;
   return {
@@ -116,6 +131,8 @@ export function buildProspectProfile(params: {
     navLabels: (br?.navLinks ?? []).slice(0, 10).map((n) => n.label),
     businessScope: params.businessScope,
     targetQuery: params.targetQuery,
+    ...(params.city ? { city: params.city } : {}),
+    ...(params.country ? { country: params.country } : {}),
   };
 }
 
@@ -158,13 +175,31 @@ export function evaluateCandidateDeterministically(
     };
   }
 
-  // Token overlap between candidate text and prospect query + title + h1
-  const stop = new Set(["the", "and", "for", "with", "south", "africa", "johannesburg", "sandton", "cape", "town", "gauteng"]);
+  // Token overlap between candidate text and prospect query + title + h1 (excluding brand stem words)
+  const stop = new Set([
+    "the",
+    "and",
+    "for",
+    "with",
+    "south",
+    "africa",
+    "johannesburg",
+    "sandton",
+    "cape",
+    "town",
+    "gauteng",
+  ]);
+  const domainStem = (prospect.domain.split(".")[0] ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
   const prospectTokens = `${prospect.targetQuery} ${prospect.title ?? ""} ${prospect.h1 ?? ""}`
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
     .split(/\s+/)
-    .filter((w) => w.length >= 3 && !stop.has(w));
+    .filter(
+      (w) =>
+        w.length >= 3 &&
+        !stop.has(w) &&
+        !(domainStem && domainStem.startsWith(w) && w.length >= 3 && w !== prospect.targetQuery.toLowerCase()),
+    );
 
   const uniqueProspectTokens = Array.from(new Set(prospectTokens));
   let hits = 0;
@@ -201,23 +236,10 @@ export function evaluateCandidateDeterministically(
   };
 }
 
-const VERIFIER_SYSTEM_PROMPT = `You are a strict SEO competitor relevance verifier.
-Given a PROSPECT business profile and up to 15 SERP CANDIDATES, classify EVERY candidate strictly into:
-- "direct_competitor": Sells the same core product/service to the same customer type in the same scope.
-- "indirect_competitor": Adjacent business or multi-category retailer selling overlapping products/services.
-- "directory_or_aggregator": Business directory, phone book, review site, lead marketplace, or classifieds.
-- "agency_or_vendor": Marketing/web/SEO agency, B2B supplier, or software vendor unrelated to the prospect's end customer.
-- "editorial_or_news": Blog post, news article, Wikipedia, or informational guide.
-- "unrelated": Different industry or noise.
-
-Rules:
-1. Score relevanceScore from 0 to 100 (direct competitors 70–100, indirect 55–69, directories/agencies/unrelated < 45).
-2. Keep reason concise (1 sentence, max 110 chars).
-3. Return ONLY valid JSON: { "evaluations": [{ "domain": "...", "classification": "...", "relevanceScore": 0-100, "reason": "..." }] }.`;
-
 /**
  * Verifies up to 15 SERP candidates via Gemini (`gemini-3.5-flash-lite`, 48h cache)
  * or deterministic fallback, returning ranked kept candidates + full audit log + honesty warning.
+ * Strictly rejects any AI evaluation whose domain is not in the submitted `candidates` pool.
  */
 export async function verifySerpCompetitors(params: {
   prospect: ProspectVerificationProfile;
@@ -225,6 +247,9 @@ export async function verifySerpCompetitors(params: {
   noAi?: boolean;
   bypassCache?: boolean;
   cacheDir?: string;
+  apiKey?: string;
+  model?: string;
+  fetchFn?: typeof fetch;
 }): Promise<{
   kept: Array<RawSerpCandidateForVerification & VerifiedCandidateEvaluation>;
   log: SerpCandidateLogEntry[];
@@ -239,15 +264,51 @@ export async function verifySerpCompetitors(params: {
     };
   }
 
-  const apiKey = process.env["GEMINI_API_KEY"]?.trim().replace(/^["']|["']$/g, "");
-  let evalMap = new Map<string, VerifiedCandidateEvaluation>();
+  const submittedDomainByKey = new Map<string, string>();
+  for (const cand of slice) {
+    const key = normalizeDomainKey(cand.domain);
+    if (key && !submittedDomainByKey.has(key)) {
+      submittedDomainByKey.set(key, cand.domain);
+    }
+  }
+
+  const rawKey =
+    "apiKey" in params
+      ? params.apiKey
+      : typeof process !== "undefined"
+        ? process.env?.["GEMINI_API_KEY"]
+        : undefined;
+  const apiKey = (rawKey ?? "").trim().replace(/^["']|["']$/g, "");
+  const evalMap = new Map<string, VerifiedCandidateEvaluation>();
 
   const cacheKey = JSON.stringify({
     prospect: params.prospect.domain,
     query: params.prospect.targetQuery,
     scope: params.prospect.businessScope,
+    city: params.prospect.city ?? "",
+    country: params.prospect.country ?? "",
     domains: slice.map((c) => c.domain),
   });
+
+  const acceptGroundedEvaluations = (items: VerifiedCandidateEvaluation[]): VerifiedCandidateEvaluation[] => {
+    const accepted: VerifiedCandidateEvaluation[] = [];
+    for (const ev of items) {
+      const canonicalDomain = submittedDomainByKey.get(normalizeDomainKey(ev.domain));
+      if (!canonicalDomain) {
+        // Strictly reject AI evaluations for domains outside the submitted candidate pool
+        continue;
+      }
+      const grounded: VerifiedCandidateEvaluation = {
+        domain: canonicalDomain,
+        classification: ev.classification,
+        relevanceScore: Math.round(ev.relevanceScore),
+        reason: ev.reason.slice(0, 110),
+      };
+      evalMap.set(canonicalDomain.toLowerCase(), grounded);
+      accepted.push(grounded);
+    }
+    return accepted;
+  };
 
   if (!params.noAi && apiKey) {
     const cached = await getCached<VerifiedCandidateEvaluation[]>(
@@ -257,67 +318,34 @@ export async function verifySerpCompetitors(params: {
       { bypassCache: Boolean(params.bypassCache), cacheDir: params.cacheDir },
     );
     if (cached && cached.length > 0) {
-      for (const item of cached) evalMap.set(item.domain.toLowerCase(), item);
+      acceptGroundedEvaluations(cached);
     } else {
-      try {
-        const model = process.env["GEMINI_MODEL"]?.trim() || DEFAULT_GEMINI_MODEL;
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-          model,
-        )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const systemInstruction =
+        loadPromptFile("02-competitor-verifier.txt") ??
+        DEFAULT_PROMPTS["02-competitor-verifier.txt"];
 
-        const res = await fetchWithTimeout(
-          endpoint,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: VERIFIER_SYSTEM_PROMPT }] },
-              contents: [
-                {
-                  role: "user",
-                  parts: [
-                    {
-                      text: JSON.stringify({
-                        prospect: params.prospect,
-                        candidates: slice,
-                      }),
-                    },
-                  ],
-                },
-              ],
-              generationConfig: {
-                temperature: 0.1,
-                responseMimeType: "application/json",
-              },
-            }),
-          },
-          TIMEOUT_MS,
-        );
-        await recordApiUsage("geminiCalls", 1).catch(() => {});
+      const res = await callGeminiJson({
+        apiKey,
+        model: params.model,
+        systemInstruction,
+        prompt: JSON.stringify({
+          prospect: params.prospect,
+          candidates: slice,
+        }),
+        schema: VerifierResponseSchema,
+        temperature: 0.1,
+        timeoutMs: TIMEOUT_MS,
+        fetchFn: params.fetchFn,
+        onUsage: () => recordApiUsage("geminiCalls", 1).then(() => undefined),
+      });
 
-        if (res.ok) {
-          const json = (await res.json()) as {
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-          };
-          const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (rawText) {
-            const parsed = VerifierResponseSchema.safeParse(JSON.parse(rawText));
-            if (parsed.success) {
-              for (const ev of parsed.data.evaluations) {
-                evalMap.set(ev.domain.toLowerCase(), {
-                  ...ev,
-                  relevanceScore: Math.round(ev.relevanceScore),
-                  reason: ev.reason.slice(0, 110),
-                });
-              }
-              await setCached(CACHE_SOURCE, cacheKey, parsed.data.evaluations, {
-                cacheDir: params.cacheDir,
-              }).catch(() => {});
-            }
-          }
+      if (res.ok) {
+        const grounded = acceptGroundedEvaluations(res.data.evaluations);
+        if (grounded.length > 0) {
+          await setCached(CACHE_SOURCE, cacheKey, grounded, {
+            cacheDir: params.cacheDir,
+          }).catch(() => {});
         }
-      } catch {
-        // Fall through to deterministic fallback per-candidate
       }
     }
   }

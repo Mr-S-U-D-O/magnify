@@ -103,3 +103,15 @@ export async function recordApiUsage(
   );
   return next;
 }
+
+export async function resetMonthlyUsage(
+  customPath?: string,
+  now: Date = new Date(),
+): Promise<MonthlyUsageRecord> {
+  const month = getCurrentMonthKey(now);
+  const filePath = getUsageFilePath(customPath, now);
+  const fresh = emptyUsage(month);
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  await writeFileAtomic(filePath, JSON.stringify(fresh, null, 2));
+  return fresh;
+}

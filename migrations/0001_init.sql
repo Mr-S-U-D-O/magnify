@@ -58,9 +58,9 @@ CREATE TABLE IF NOT EXISTS leads (
   source_type TEXT NOT NULL CHECK (source_type IN ('manual', 'csv_import', 'serp_prospecting', 'inbound')),
   source_url TEXT,
   lifecycle_state TEXT NOT NULL CHECK (lifecycle_state IN (
-    'new', 'queued_for_audit', 'audited', 'ready_for_outreach', 'in_sequence',
+    'new', 'queued_for_audit', 'rejected', 'audited', 'ready_for_outreach', 'in_sequence',
     'replied_positive', 'replied_neutral', 'replied_negative',
-    'bounced', 'unsubscribed', 'meeting_booked', 'proposal_sent',
+    'bounced', 'unsubscribed', 'tally_submitted', 'meeting_booked', 'proposal_sent',
     'client_won', 'client_lost', 'nurture'
   )),
   icp_fit_score INTEGER,
@@ -108,7 +108,7 @@ CREATE INDEX IF NOT EXISTS idx_contacts_email ON lead_contacts (email);
 CREATE TABLE IF NOT EXISTS audits (
   id TEXT PRIMARY KEY,
   lead_id TEXT NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
-  tier TEXT NOT NULL CHECK (tier IN ('prescreen', 'full_deep')),
+  tier TEXT NOT NULL DEFAULT 'full_deep' CHECK (tier IN ('full_deep')),
   status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed')),
   schema_version TEXT NOT NULL DEFAULT '4.0.0',
   v2_health_score INTEGER,
@@ -311,7 +311,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   lead_id TEXT REFERENCES leads(id) ON DELETE SET NULL,
   audit_id TEXT REFERENCES audits(id) ON DELETE SET NULL,
   job_type TEXT NOT NULL CHECK (job_type IN (
-    'prescreen_audit', 'full_deep_audit', 'competitor_swap', 'recompile_pdfs', 'batch_import'
+    'full_deep_audit', 'competitor_swap', 'recompile_pdfs', 'batch_import'
   )),
   runner TEXT NOT NULL CHECK (runner IN ('worker_inline', 'github_actions', 'local_cli')),
   status TEXT NOT NULL CHECK (status IN ('queued', 'dispatched', 'running', 'completed', 'failed', 'cancelled')),

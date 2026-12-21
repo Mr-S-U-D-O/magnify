@@ -1,8 +1,248 @@
 /**
- * Magnify V3.0 client-side hash router, Dashboard, New Audit, Batch Queue,
- * Audit Command Center shell, and Agency Branding Studio (`#/settings`).
+ * Magnify client-side hash router, Audit Command Center shell + Tab 7 interactive wiring,
+ * Worker polling fallback for background jobs, and Settings (`#/settings`).
  */
 export const DASHBOARD_CLIENT_JS = `
+  async function loadOutreachPrepData(id, report) {
+    const icpHost = $('prep-icp-host');
+    const contactsHost = $('prep-contacts-host');
+    const enrollHost = $('prep-enroll-host');
+    if (!icpHost || !contactsHost || !enrollHost) return;
+
+    const s1 = report.stage1 || {};
+    const mods = s1.modules || {};
+    const domain = (s1.target && s1.target.registrableDomain) || id;
+    const dec = report.decisionEngine || {};
+    const ads = mods.paidAdSignals && mods.paidAdSignals.data;
+    const psi = mods.pagespeed && mods.pagespeed.data && mods.pagespeed.data.mobile;
+    const dns = mods.dnsHygiene && mods.dnsHygiene.data;
+    const gaps = (report.stage3 && report.stage3.pageGapDiff && report.stage3.pageGapDiff.gaps) || [];
+
+    const [leadsRes, campRes, tplRes, opRes] = await Promise.all([
+      fetch('/api/leads?q=' + encodeURIComponent(domain)).catch(() => null),
+      fetch('/api/campaigns').catch(() => null),
+      fetch('/api/templates').catch(() => null),
+      fetch('/api/operator').catch(() => null),
+    ]);
+
+    const leadsList = leadsRes && leadsRes.ok ? ((await leadsRes.json()).leads || []) : [];
+    const matchedLead = leadsList.find((l) => l.registrableDomain === domain) || leadsList[0] || null;
+    const campaigns = campRes && campRes.ok ? ((await campRes.json()).campaigns || []) : [];
+    const templates = tplRes && tplRes.ok ? ((await tplRes.json()).templates || []) : [];
+    const operator = opRes && opRes.ok ? ((await opRes.json()).operator || {}) : {};
+
+    let leadDetail = null;
+    if (matchedLead) {
+      const detRes = await fetch('/api/leads/' + encodeURIComponent(matchedLead.id)).catch(() => null);
+      if (detRes && detRes.ok) leadDetail = await detRes.json();
+    }
+
+    const lead = (leadDetail && leadDetail.lead) || matchedLead;
+    const contacts = (leadDetail && leadDetail.contacts) || [];
+    const enrolledEmails = (leadDetail && leadDetail.outreachEmails) || [];
+
+    /* (a) ICP Fit & Pain Signals */
+    const icpTier = lead && lead.icpTier ? lead.icpTier.toUpperCase() : 'UNSCORED';
+    const icpScore = lead && lead.icpFitScore != null ? lead.icpFitScore + '/100' : 'Pending';
+    const abilitySignals = [
+      ads && ads.adPixels && ads.adPixels.length ? 'Running ad pixels (' + ads.adPixels.join(', ') + ')' : 'No ad pixels detected',
+      ads && ads.analyticsTools && ads.analyticsTools.length ? 'Analytics: ' + ads.analyticsTools.join(', ') : 'No analytics detected',
+      ads && ads.crmAndEmail && ads.crmAndEmail.length ? 'CRM: ' + ads.crmAndEmail.join(', ') : 'No CRM widget detected',
+    ];
+    const painSignals = [
+      psi && psi.vitals && psi.vitals.lcpDisplay ? 'Mobile LCP: ' + psi.vitals.lcpDisplay : null,
+      dns ? 'DMARC: ' + dns.dmarcStatus : null,
+      gaps.length > 0 ? gaps.length + ' missing commercial page(s)' : null,
+      dec.primaryOutreachHook || null,
+    ].filter(Boolean);
+
+    icpHost.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">' +
+        '<h3 style="font-size:16px">ICP Fit &amp; Signals</h3>' +
+        '<span class="badge ' + (icpTier === 'HOT' ? 'badge-pass' : (icpTier === 'WARM' ? 'badge-warn' : 'badge-neutral')) + '">' + esc(icpTier) + ' · ' + esc(icpScore) + '</span>' +
+      '</div>' +
+      '<div style="font-size:13px;display:grid;gap:8px">' +
+        '<div><strong>Ability-to-pay signals:</strong><ul style="margin:4px 0 0 18px;color:var(--text-secondary)">' +
+          abilitySignals.map((s) => '<li>' + esc(s) + '</li>').join('') +
+        '</ul></div>' +
+        '<div><strong>Verified pain signals:</strong><ul style="margin:4px 0 0 18px;color:var(--text-secondary)">' +
+          (painSignals.length ? painSignals.map((s) => '<li>' + esc(s) + '</li>').join('') : '<li>Run Full Audit to populate pain signals.</li>') +
+        '</ul></div>' +
+      '</div>';
+
+    /* (b) Discovered Contacts + Add Contact + Verify MX */
+    contactsHost.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">' +
+        '<h3 style="font-size:16px">Contacts (' + contacts.length + ')</h3>' +
+        (lead ? '<button type="button" class="btn btn-sm" id="btn-prep-verify-contacts"' + (contacts.length === 0 ? ' disabled' : '') + '>Verify Contacts (DoH MX)</button>' : '') +
+      '</div>' +
+      (!lead
+        ? '<p style="font-size:13px;color:var(--text-muted)">Click Approve Review Gate above to sync this audit into CRM and manage contacts.</p>'
+        : (contacts.length === 0
+            ? '<p style="font-size:13px;color:var(--text-muted);margin-bottom:10px">No contacts discovered yet. Add a decision-maker email below.</p>'
+            : '<div class="table-wrap" style="margin-bottom:12px"><table><thead><tr><th>Name</th><th>Email</th><th>Type</th><th>Status</th></tr></thead><tbody>' +
+                contacts.map((ct) =>
+                  '<tr>' +
+                    '<td>' + esc(ct.fullName || ct.firstName || '—') + (ct.isPrimary ? ' <span class="badge badge-ink">Primary</span>' : '') + '</td>' +
+                    '<td class="mono" style="font-size:12px">' + esc(ct.email) + '</td>' +
+                    '<td>' + esc(ct.emailType) + '</td>' +
+                    '<td><span class="badge ' + (ct.verificationStatus === 'verified_deliverable' || ct.verificationStatus === 'syntax_mx_ok' ? 'badge-pass' : 'badge-warn') + '">' + esc(ct.verificationStatus) + '</span></td>' +
+                  '</tr>'
+                ).join('') +
+              '</tbody></table></div>') +
+          '<form id="frm-prep-add-contact" style="display:grid;grid-template-columns:1fr 1.2fr auto;gap:8px;align-items:center">' +
+            '<input class="input" id="prep-c-name" placeholder="Full name" />' +
+            '<input class="input mono" type="email" id="prep-c-email" placeholder="name@' + esc(domain) + '" required />' +
+            '<button type="submit" class="btn btn-sm btn-primary">Add</button>' +
+          '</form>');
+
+    if (lead) {
+      const verifyBtn = $('btn-prep-verify-contacts');
+      if (verifyBtn) {
+        verifyBtn.addEventListener('click', async () => {
+          showToast('Verifying MX records via DNS-over-HTTPS...');
+          const vRes = await fetch('/api/leads/' + encodeURIComponent(lead.id) + '/verify-contacts', { method: 'POST' });
+          if (vRes.ok) {
+            showToast('Contacts verified');
+            loadOutreachPrepData(id, report);
+          } else {
+            showToast('Verification failed');
+          }
+        });
+      }
+      const addForm = $('frm-prep-add-contact');
+      if (addForm) {
+        addForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const email = ($('prep-c-email').value || '').trim();
+          const fullName = ($('prep-c-name').value || '').trim();
+          if (!email) return;
+          const aRes = await fetch('/api/leads/' + encodeURIComponent(lead.id) + '/contacts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fullName: fullName || undefined, email, isPrimary: contacts.length === 0 }),
+          });
+          if (aRes.ok) {
+            showToast('Contact added');
+            loadOutreachPrepData(id, report);
+          } else {
+            const err = await aRes.json().catch(() => ({}));
+            showToast(err.error || 'Could not add contact');
+          }
+        });
+      }
+    }
+
+    /* (d) Campaign Enrollment & 4-Stage Gate Preview */
+    const primaryContact = contacts.find((c) => c.isPrimary) || contacts[0] || null;
+    const postalOk = Boolean(operator.physicalPostalAddress && operator.physicalPostalAddress.trim().length >= 8);
+    const reviewApproved = Boolean(report.micrositeEnabled);
+    const contactOk = Boolean(primaryContact);
+
+    const previewVars = {
+      first_name: (primaryContact && primaryContact.firstName) || '',
+      company_name: (lead && lead.companyName) || domain,
+      domain,
+      health_score: (report.v3HealthScore && report.v3HealthScore.overallScore) || (s1.healthScore && s1.healthScore.overallScore) || 0,
+      archetype_label: (dec.archetype && dec.archetype.label) || 'Local business',
+      top_finding_1: dec.primaryOutreachHook || 'mobile speed and search visibility gaps',
+      top_finding_evidence: dec.primaryOutreachHook || 'verified audit signals',
+      top_competitor: (report.stage3 && report.stage3.matrix && report.stage3.matrix.find((m) => m.role === 'competitor') && report.stage3.matrix.find((m) => m.role === 'competitor').domain) || '',
+      mobile_lcp: (psi && psi.vitals && psi.vitals.lcpDisplay) || '3.8s',
+      missing_pages_count: String(gaps.length),
+      dmarc_status: (dns && dns.dmarcStatus) || 'missing',
+      revenue_leak_summary: 'Competitors are capturing buyer searches on commercial service pages',
+      quick_win_fix: 'DMARC + Schema Fix for ' + domain,
+      lead_magnet_url: location.origin + '/r/' + encodeURIComponent(report.publicSlug || domain),
+      booking_link: operator.bookingLink || '',
+      unsubscribe_url: location.origin + '/unsubscribe/preview',
+    };
+
+    function renderTplClient(tplStr) {
+      let out = String(tplStr || '').replace(/\\{\\{#if\\s+([a-zA-Z0-9_]+)\\s*\\}\\}([\\s\\S]*?)\\{\\{\\/if\\}\\}/g, (_, k, inner) =>
+        previewVars[k] ? inner : ''
+      );
+      out = out.replace(/\\{\\{\\s*([a-zA-Z0-9_]+)(?:\\s*\\|\\s*default\\s*:\\s*"([^"]*)")?\\s*\\}\\}/g, (_, k, defVal) => {
+        const val = previewVars[k];
+        if (val !== undefined && val !== null && String(val).trim() !== '') return String(val);
+        return defVal !== undefined ? defVal : '{{' + k + '}}';
+      });
+      return out;
+    }
+
+    const previewSteps = templates.slice(0, 4).map((t, idx) => {
+      const subj = renderTplClient(t.subjectTemplate);
+      const body = renderTplClient(t.bodyTextTemplate);
+      const lint = lintOutreachCopyClient(subj, body);
+      const hasUnresolved = /\\{\\{[^}]+\\}\\}/.test(subj + '\\n' + body);
+      return { step: idx + 1, name: t.name, subj, body, lint, hasUnresolved };
+    });
+
+    enrollHost.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px">' +
+        '<div>' +
+          '<h3 style="font-size:16px">Sequence Enrollment &amp; 4-Stage Gate</h3>' +
+          '<p style="font-size:13px;color:var(--text-secondary)">Preview rendered Steps 1–4 with live pre-send checks before queueing drafts.</p>' +
+        '</div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+          '<span class="badge ' + (reviewApproved ? 'badge-pass' : 'badge-warn') + '">' + (reviewApproved ? 'Review Gate Approved' : 'Review Gate Pending') + '</span>' +
+          '<span class="badge ' + (contactOk ? 'badge-pass' : 'badge-warn') + '">' + (contactOk ? 'Contact Ready' : 'Need Contact') + '</span>' +
+          '<span class="badge ' + (postalOk ? 'badge-pass' : 'badge-warn') + '">' + (postalOk ? 'Postal Address OK' : 'Postal Address Missing') + '</span>' +
+        '</div>' +
+      '</div>' +
+
+      (enrolledEmails.length > 0
+        ? '<div class="notice-banner" style="margin-bottom:12px">This lead already has <strong>' + enrolledEmails.length + '</strong> enrolled outreach step(s). Manage them in <a href="#/outreach" style="color:inherit;text-decoration:underline">Campaigns &amp; Templates</a>.</div>'
+        : '') +
+
+      '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px">' +
+        '<select class="select" id="prep-campaign-select" style="max-width:340px">' +
+          (campaigns.length === 0
+            ? '<option value="">No campaigns yet (connect Gmail in Settings)</option>'
+            : campaigns.map((c) => '<option value="' + esc(c.id) + '">' + esc(c.name) + ' (' + esc(c.status) + ')</option>').join('')) +
+        '</select>' +
+        '<button type="button" class="btn btn-primary btn-sm" id="btn-prep-enroll"' + (!lead || campaigns.length === 0 || !contactOk ? ' disabled' : '') + '>Enroll &amp; Queue Drafts</button>' +
+      '</div>' +
+
+      '<div class="grid-2">' +
+        previewSteps.map((st) =>
+          '<div style="border:1px solid var(--border-hairline);border-radius:10px;padding:12px;background:var(--bg-subtle)">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px">' +
+              '<strong style="font-size:13px">Step ' + st.step + ': ' + esc(st.name) + '</strong>' +
+              '<span class="badge ' + (st.hasUnresolved || !st.lint.valid ? 'badge-fail' : (st.lint.warnings.length ? 'badge-warn' : 'badge-pass')) + '">' +
+                (st.hasUnresolved ? 'Unresolved token' : (st.lint.warnings.length ? st.lint.warnings.length + ' lint note' : 'Gate Pass')) +
+              '</span>' +
+            '</div>' +
+            '<div style="font-size:12.5px;font-weight:600;margin-bottom:4px">' + esc(st.subj) + '</div>' +
+            '<pre style="font-family:inherit;font-size:12px;white-space:pre-wrap;color:var(--text-secondary);max-height:110px;overflow:auto">' + esc(st.body) + '</pre>' +
+          '</div>'
+        ).join('') +
+      '</div>';
+
+    const enrollBtn = $('btn-prep-enroll');
+    if (enrollBtn && lead) {
+      enrollBtn.addEventListener('click', async () => {
+        const campaignId = $('prep-campaign-select').value;
+        if (!campaignId) return;
+        const eRes = await fetch('/api/leads/' + encodeURIComponent(lead.id) + '/enroll', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            campaignId,
+            ...(primaryContact ? { contactId: primaryContact.id } : {}),
+          }),
+        });
+        const eData = await eRes.json().catch(() => ({}));
+        if (eRes.ok) {
+          showToast('Enrolled lead · ' + (eData.emails ? eData.emails.length : 0) + ' draft(s) queued');
+          loadOutreachPrepData(id, report);
+        } else {
+          showToast(eData.error || 'Enrollment blocked by pre-draft gate');
+        }
+      });
+    }
+  }
+
   function bindAuditTabEvents(id, report) {
     const encId = encodeURIComponent(id);
 
@@ -22,7 +262,10 @@ export const DASHBOARD_CLIENT_JS = `
     document.querySelectorAll('[data-swap-open]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const replaceDomain = btn.getAttribute('data-swap-open');
-        const candidates = (report.stage3 && report.stage3.backupCandidates) || [];
+        const candidates =
+          (report.stage2 && report.stage2.selection && report.stage2.selection.backupCandidates) ||
+          (report.stage3 && report.stage3.backupCandidates) ||
+          [];
         $('swap-replace-label').textContent = replaceDomain;
         $('swap-with-input').value = '';
         $('swap-block-chk').checked = false;
@@ -40,13 +283,40 @@ export const DASHBOARD_CLIENT_JS = `
       });
     });
 
+    async function runApproveReviewGate(openAfter) {
+      const res = await fetch('/api/audits/' + encId + '/approve-review', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        report.micrositeEnabled = true;
+        report.publicSlug = data.publicSlug || report.publicSlug || id;
+        showToast('Review Gate approved — microsite live at /r/' + report.publicSlug);
+        renderAuditTabOnly(id, report);
+        if (openAfter) {
+          window.open('/r/' + encodeURIComponent(report.publicSlug), '_blank', 'noopener');
+        }
+      } else {
+        showToast('Could not approve Review Gate: ' + (data.error || ('HTTP ' + res.status)));
+      }
+    }
+
     const approveBtn = $('btn-approve-review-gate');
     if (approveBtn) {
-      approveBtn.addEventListener('click', async () => {
-        const res = await fetch('/api/audits/' + encId + '/approve-review', { method: 'POST' });
-        if (res.ok) showToast('Review Gate approved — microsite enabled!');
-        else showToast('Review Gate saved locally');
+      approveBtn.addEventListener('click', () => runApproveReviewGate(false));
+    }
+
+    document.querySelectorAll('[data-copy-fix]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.getAttribute('data-copy-fix');
+        const el = $('fix-code-' + key);
+        if (el) {
+          await navigator.clipboard.writeText(el.textContent || '');
+          showToast('Fix snippet copied');
+        }
       });
+    });
+
+    if (activeWorkspaceTab === 'outreach_prep') {
+      loadOutreachPrepData(id, report);
     }
 
     document.querySelectorAll('[data-edit-doc]').forEach((btn) => {
@@ -73,7 +343,7 @@ export const DASHBOARD_CLIENT_JS = `
           body: JSON.stringify({ noAi: false }),
         });
         if (res.ok) {
-          showToast('Dual narrative & PDFs regenerated!');
+          showToast('Dual narrative & PDFs regenerated');
           renderAuditWorkspace(id);
         } else {
           showToast('Regeneration failed');
@@ -88,10 +358,15 @@ export const DASHBOARD_CLIENT_JS = `
         const res = await fetch('/api/audits/' + encId + '/recompile-pdfs', { method: 'POST' });
         if (res.ok) {
           const d = await res.json();
-          const b = d.pdfArtifacts && d.pdfArtifacts.brief;
-          const dos = d.pdfArtifacts && d.pdfArtifacts.dossier;
-          showToast('Re-branded! Brief ' + (b ? b.pageCount : 2) + 'p • Dossier ' + (dos ? dos.pageCount : 8) + 'p');
-          renderAuditWorkspace(id);
+          if (d.queued && d.job) {
+            watchBackgroundJob(d.job);
+            showToast('PDF recompile queued on remote runner');
+          } else {
+            const b = d.pdfArtifacts && d.pdfArtifacts.brief;
+            const dos = d.pdfArtifacts && d.pdfArtifacts.dossier;
+            showToast('Re-branded: Brief ' + (b ? b.pageCount : 2) + 'p · Dossier ' + (dos ? dos.pageCount : 8) + 'p');
+            renderAuditWorkspace(id);
+          }
         } else {
           showToast('Re-brand failed');
         }
@@ -134,7 +409,7 @@ export const DASHBOARD_CLIENT_JS = `
           activeAudit = { id, report: d.report };
           const b = d.pdfArtifacts && d.pdfArtifacts.brief;
           const dos = d.pdfArtifacts && d.pdfArtifacts.dossier;
-          showToast('Saved! Brief ' + (b ? b.pageCount : 2) + 'p • Dossier ' + (dos ? dos.pageCount : 8) + 'p • 0 overflow');
+          showToast('Saved: Brief ' + (b ? b.pageCount : 2) + 'p · Dossier ' + (dos ? dos.pageCount : 8) + 'p');
         } else {
           showToast('Failed to save dual narrative');
         }
@@ -175,6 +450,26 @@ export const DASHBOARD_CLIENT_JS = `
         if (ifr && ifr.contentWindow) ifr.contentWindow.print();
       });
     }
+
+    const btnCompileProof = $('btn-proof-compile');
+    if (btnCompileProof) {
+      btnCompileProof.addEventListener('click', async () => {
+        showToast('Compiling Brief & Dossier PDFs...');
+        const res = await fetch('/api/audits/' + encId + '/recompile-pdfs', { method: 'POST' });
+        if (res.ok) {
+          const d = await res.json();
+          if (d.queued && d.job) {
+            watchBackgroundJob(d.job);
+            showToast('PDF compile queued on remote runner');
+          } else {
+            showToast('Brief & Dossier PDFs compiled');
+            renderAuditWorkspace(id);
+          }
+        } else {
+          showToast('Could not compile PDFs');
+        }
+      });
+    }
   }
 
   function renderAuditTabOnly(id, report) {
@@ -189,7 +484,7 @@ export const DASHBOARD_CLIENT_JS = `
     $('app-view').innerHTML = '<div class="page-wrap"><div class="card">Loading audit workspace...</div></div>';
     const res = await fetch('/api/audits/' + encodeURIComponent(id));
     if (!res.ok) {
-      $('app-view').innerHTML = '<div class="page-wrap"><div class="card">Audit not found. <a href="#/dashboard">Back to Dashboard</a></div></div>';
+      $('app-view').innerHTML = '<div class="page-wrap"><div class="card">Audit not found. <a href="#/sheet">Back to Leads Sheet</a></div></div>';
       return;
     }
     const payload = await res.json();
@@ -201,10 +496,14 @@ export const DASHBOARD_CLIENT_JS = `
     const v3Score = report.v3HealthScore || s1.v3HealthScore;
     const score = v3Score ? v3Score.overallScore : s1.healthScore.overallScore;
     const clientName = (s4.bundle && s4.bundle.v3 && s4.bundle.v3.clientDisplayName) ||
-      (s1.modules.uxCroBrand && s1.modules.uxCroBrand.data && s1.modules.uxCroBrand.data.brandProfile.businessName) ||
+      (s1.modules.uxCroBrand && s1.modules.uxCroBrand.data && s1.modules.uxCroBrand.data.brandProfile && s1.modules.uxCroBrand.data.brandProfile.businessName) ||
       s1.target.registrableDomain;
     const arch = report.decisionEngine && report.decisionEngine.archetype;
-    const warnings = s4.warnings || [];
+    const warnings = (s4.warnings || []).filter((w) => {
+      if (w.startsWith('Cleaned AI slop in ')) return false;
+      if (w === 'Used deterministic fallback compiler (--no-ai).' && s4.dualNarrative) return false;
+      return true;
+    });
     const encId = encodeURIComponent(id);
     const wf = report.workflow || { status: 'new', note: '' };
 
@@ -221,7 +520,7 @@ export const DASHBOARD_CLIENT_JS = `
     $('app-view').innerHTML =
       '<div class="ws-header">' +
         '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
-          '<a href="#/dashboard" class="btn btn-sm">← Dashboard</a>' +
+          '<a href="#/sheet" class="btn btn-sm">← Back to CRM</a>' +
           '<div>' +
             '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
               '<h1 style="font-size:20px;font-weight:600">' + esc(clientName) + '</h1>' +
@@ -230,7 +529,7 @@ export const DASHBOARD_CLIENT_JS = `
               (arch ? '<span class="badge badge-neutral">' + esc(arch.label) + '</span>' : '') +
             '</div>' +
             '<div class="wf-bar">' +
-              '<select class="select" id="wf-status" style="width:auto;padding:4px 10px;font-size:12.5px;height:30px">' +
+              '<select class="select" id="wf-status" aria-label="Workflow status" style="width:auto;padding:4px 10px;font-size:12.5px;height:30px">' +
                 [['new','New'],['reviewed','Reviewed'],['brief_sent','Brief sent'],['dossier_sent','Dossier sent'],['replied','Replied']].map(([v, l]) => '<option value="' + v + '" ' + (wf.status === v ? 'selected' : '') + '>' + l + '</option>').join('') +
               '</select>' +
               '<input class="input" id="wf-note" value="' + esc(wf.note || '') + '" placeholder="Private outreach note..." style="width:240px;padding:4px 10px;font-size:12.5px;height:30px" />' +
@@ -242,7 +541,7 @@ export const DASHBOARD_CLIENT_JS = `
           '<a class="btn btn-sm" href="/api/audits/' + encId + '/brief/pdf?inline=1" target="_blank">Open 2p Brief</a>' +
           '<a class="btn btn-sm" href="/api/audits/' + encId + '/dossier/pdf?inline=1" target="_blank">Open 8p Dossier</a>' +
           '<a class="btn btn-sm" href="/api/audits/' + encId + '/json">Export JSON</a>' +
-          '<button type="button" class="btn btn-sm" id="btn-ws-delete" style="color:var(--fail-fg)">Delete</button>' +
+          '<button type="button" class="btn btn-sm btn-danger" id="btn-ws-delete">Delete</button>' +
           '<button type="button" class="btn btn-primary btn-sm" id="btn-ws-go-proof">PDF Proof Studio</button>' +
         '</div>' +
       '</div>' +
@@ -250,7 +549,7 @@ export const DASHBOARD_CLIENT_JS = `
         tabs.map(([k, lbl]) => '<button type="button" class="ws-tab ' + (activeWorkspaceTab === k ? 'active' : '') + '" data-ws-tab="' + k + '">' + lbl + '</button>').join('') +
       '</div>' +
       '<div class="page-wrap">' +
-        (warnings.length ? '<div class="notice-banner" style="margin-bottom:16px"><strong>Review Notices:</strong> ' + esc(warnings.slice(0, 3).join(' • ')) + '</div>' : '') +
+        (warnings.length ? '<div class="notice-banner" style="margin-bottom:16px"><strong>Review Notices:</strong> ' + esc(warnings.slice(0, 3).join(' · ')) + '</div>' : '') +
         '<div id="ws-tab-host"></div>' +
       '</div>';
 
@@ -287,148 +586,8 @@ export const DASHBOARD_CLIENT_JS = `
     renderAuditTabOnly(id, report);
   }
 
-  let dashViewMode = 'cards';
-  let dashWfFilter = 'all';
-
-  function renderFiveDotMeter(score) {
-    const filled = Math.max(0, Math.min(5, Math.round(score / 20)));
-    const cls = score >= 75 ? 'filled-high' : (score >= 50 ? 'filled-mid' : 'filled-low');
-    let dots = '';
-    for (let i = 0; i < 5; i++) {
-      dots += '<span class="dot-5 ' + (i < filled ? cls : '') + '"></span>';
-    }
-    return '<span class="dot-meter-5" title="' + score + '/100">' + dots + '</span>';
-  }
-
-  function renderDashboard() {
-    $('topbar-crumb').textContent = 'Magnify / Dashboard';
-    const apiList = Object.values((systemStatus && systemStatus.apis) || {});
-    const activeApis = apiList.filter((x) => x.configured).length;
-    const total = auditsCache.length;
-    const avgScore = total ? Math.round(auditsCache.reduce((s, a) => s + (a.v3Score != null ? a.v3Score : a.healthScore), 0) / total) : 0;
-    const dualReady = auditsCache.filter((a) => a.hasBriefPdf && a.hasDossierPdf).length;
-
-    $('app-view').innerHTML = '<div class="page-wrap">' +
-      '<div class="page-head">' +
-        '<div><h1 class="page-title">Workspace dashboard</h1><p class="page-sub">Manage client audits, Dual-PDF packs, and competitive benchmarks.</p></div>' +
-        '<div class="seg-group" role="group" aria-label="Dashboard view">' +
-          '<button type="button" class="seg-btn ' + (dashViewMode === 'cards' ? 'active' : '') + '" data-dash-view="cards">Cards</button>' +
-          '<button type="button" class="seg-btn ' + (dashViewMode === 'table' ? 'active' : '') + '" data-dash-view="table">Table</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="kpi-grid">' +
-        '<div class="kpi-card"><div class="kpi-label">Total audits</div><div class="kpi-value num">' + total + '</div><div class="kpi-sub">Saved locally</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Average 6-pillar score</div><div class="kpi-value num">' + (total ? avgScore + '/100' : '—') + '</div><div class="kpi-sub">Across ' + total + ' site(s)</div></div>' +
-        '<div class="kpi-card"><div class="kpi-label">Dual-PDF packs ready</div><div class="kpi-value num">' + dualReady + '</div><div class="kpi-sub">2p brief + 8p dossier</div></div>' +
-        '<a href="#/settings" class="kpi-card"><div class="kpi-label">Integrations active</div><div class="kpi-value num">' + activeApis + '/' + apiList.length + '</div><div class="kpi-sub">Free-tier quota status</div></a>' +
-      '</div>' +
-      '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
-        '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
-          '<input class="input" id="dash-search" placeholder="Search by brand, domain, or keyword..." style="max-width:300px" />' +
-          '<div class="seg-group" id="dash-wf-chips">' +
-            [['all','All'],['new','New'],['reviewed','Reviewed'],['brief_sent','Brief sent'],['dossier_sent','Dossier sent'],['replied','Replied']].map(([v, l]) =>
-              '<button type="button" class="seg-btn ' + (dashWfFilter === v ? 'active' : '') + '" data-wf-filter="' + v + '">' + l + '</button>'
-            ).join('') +
-          '</div>' +
-        '</div>' +
-        '<select class="select" id="dash-sort" style="max-width:200px"><option value="newest">Sort: Newest</option><option value="lowest">Sort: Lowest Score</option><option value="highest">Sort: Highest Score</option></select>' +
-      '</div>' +
-      '<div id="dash-content"></div>' +
-    '</div>';
-
-    const drawRows = () => {
-      const q = ($('dash-search').value || '').trim().toLowerCase();
-      const sort = $('dash-sort').value;
-      let list = auditsCache.filter((a) => {
-        const matchText =
-          (a.clientDisplayName || '').toLowerCase().includes(q) ||
-          a.domain.toLowerCase().includes(q) ||
-          a.targetQuery.toLowerCase().includes(q);
-        const wfSt = a.workflowStatus || 'new';
-        const matchWf = dashWfFilter === 'all' || wfSt === dashWfFilter;
-        return matchText && matchWf;
-      });
-      if (sort === 'lowest') list.sort((a, b) => (a.v3Score ?? a.healthScore) - (b.v3Score ?? b.healthScore));
-      else if (sort === 'highest') list.sort((a, b) => (b.v3Score ?? b.healthScore) - (a.v3Score ?? a.healthScore));
-      else list.sort((a, b) => Date.parse(b.auditedAt) - Date.parse(a.auditedAt));
-
-      const host = $('dash-content');
-      if (dashViewMode === 'cards') {
-        host.innerHTML = list.length ? '<div class="audit-grid">' + list.map((a, idx) => {
-          const sc = a.v3Score != null ? a.v3Score : a.healthScore;
-          const enc = encodeURIComponent(a.id);
-          const name = a.clientDisplayName || a.domain;
-          const initial = esc(name.charAt(0).toUpperCase());
-          return '<article class="notched-card ' + (idx === 0 ? 'featured' : '') + '">' +
-            '<div class="notch-bay"><a href="#/audits/' + enc + '" class="notch-open-btn" title="Open Audit" aria-label="Open ' + esc(name) + '">↗</a></div>' +
-            '<div style="display:flex;align-items:flex-start;gap:12px;padding-right:46px">' +
-              '<span class="brand-avatar">' + initial + '</span>' +
-              '<div style="min-width:0">' +
-                '<div style="font-size:16px;font-weight:600;color:var(--navy-deep);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(name) + '</div>' +
-                '<div class="mono" style="font-size:12px;color:var(--text-secondary)">' + esc(a.domain) + '</div>' +
-              '</div>' +
-            '</div>' +
-            '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
-              (a.archetypeLabel ? '<span class="badge badge-neutral" style="max-width:205px;overflow:hidden;text-overflow:ellipsis">' + esc(a.archetypeLabel) + '</span>' : '<span class="badge badge-neutral">' + esc(a.targetQuery) + '</span>') +
-              '<div style="display:flex;align-items:center;gap:8px">' + renderFiveDotMeter(sc) + '<strong class="num" style="font-size:14px;color:var(--navy-deep)">' + sc + '/100</strong></div>' +
-            '</div>' +
-            '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:10px;border-top:1px solid var(--border-hairline);flex-wrap:wrap">' +
-              '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-                (a.hasBriefPdf ? '<a class="btn btn-sm" href="/api/audits/' + enc + '/brief/pdf?inline=1" target="_blank">2p Brief ↗</a>' : '') +
-                (a.hasDossierPdf ? '<a class="btn btn-sm" href="/api/audits/' + enc + '/dossier/pdf?inline=1" target="_blank">8p Dossier ↗</a>' : '') +
-              '</div>' +
-              '<button type="button" class="btn btn-sm" data-del-id="' + esc(a.id) + '" style="color:var(--fail-fg)">Delete</button>' +
-            '</div>' +
-          '</article>';
-        }).join('') + '</div>' : '<div class="card" style="text-align:center;color:var(--text-secondary)">No audits match your search.</div>';
-      } else {
-        host.innerHTML = '<div class="card"><div class="table-wrap"><table><thead><tr><th>Business</th><th>Strategic Archetype</th><th>6-Pillar Score</th><th>Deliverables</th><th>Date</th><th>Actions</th></tr></thead><tbody>' +
-          (list.length ? list.map((a) => {
-            const sc = a.v3Score != null ? a.v3Score : a.healthScore;
-            const enc = encodeURIComponent(a.id);
-            const deliv = [
-              a.hasBriefPdf ? '<a class="btn btn-sm" href="/api/audits/' + enc + '/brief/pdf?inline=1" target="_blank">2p Brief</a>' : '',
-              a.hasDossierPdf ? '<a class="btn btn-sm" href="/api/audits/' + enc + '/dossier/pdf?inline=1" target="_blank">8p Dossier</a>' : '',
-            ].filter(Boolean).join(' ') || '<span style="color:var(--text-muted);font-size:12px">JSON only</span>';
-            return '<tr>' +
-              '<td><div style="font-weight:600">' + esc(a.clientDisplayName || a.domain) + '</div><div style="font-size:12px;color:var(--text-secondary)"><span class="mono">' + esc(a.domain) + '</span> • ' + esc(a.targetQuery) + '</div></td>' +
-              '<td>' + (a.archetypeLabel ? '<span class="badge badge-neutral">' + esc(a.archetypeLabel) + '</span>' : '—') + '</td>' +
-              '<td><div style="display:flex;align-items:center;gap:8px">' + renderFiveDotMeter(sc) + '<span class="badge ' + scoreClass(sc) + '">' + sc + '/100</span></div></td>' +
-              '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' + deliv + '</div></td>' +
-              '<td style="font-size:12.5px;color:var(--text-secondary);white-space:nowrap">' + esc(new Date(a.auditedAt).toLocaleDateString()) + '</td>' +
-              '<td><div style="display:flex;gap:6px"><a class="btn btn-sm btn-primary" href="#/audits/' + enc + '">Open</a><button type="button" class="btn btn-sm" data-del-id="' + esc(a.id) + '" style="color:var(--fail-fg)">Delete</button></div></td>' +
-            '</tr>';
-          }).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--text-secondary);padding:24px">No audits match your search.</td></tr>') +
-        '</tbody></table></div></div>';
-      }
-
-      document.querySelectorAll('[data-del-id]').forEach((btn) => {
-        btn.addEventListener('click', () => askDeleteAudit(btn.getAttribute('data-del-id')));
-      });
-    };
-
-    document.querySelectorAll('[data-dash-view]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        dashViewMode = btn.getAttribute('data-dash-view');
-        document.querySelectorAll('[data-dash-view]').forEach((b) => b.classList.toggle('active', b === btn));
-        drawRows();
-      });
-    });
-
-    document.querySelectorAll('[data-wf-filter]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        dashWfFilter = btn.getAttribute('data-wf-filter');
-        document.querySelectorAll('[data-wf-filter]').forEach((b) => b.classList.toggle('active', b === btn));
-        drawRows();
-      });
-    });
-
-    $('dash-search').addEventListener('input', drawRows);
-    $('dash-sort').addEventListener('change', drawRows);
-    drawRows();
-  }
-
   const activeJobSources = new Map();
+  const activeJobPollers = new Map();
 
   function updateFloatingPill(job) {
     const pill = $('floating-job-pill');
@@ -440,7 +599,9 @@ export const DASHBOARD_CLIENT_JS = `
     if (job.status === 'completed') {
       dot.className = 'dot dot-pass';
       txt.textContent = 'Ready: ' + (job.auditId || job.domain);
+      lnk.textContent = 'Open audit';
       lnk.href = '#/audits/' + encodeURIComponent(job.auditId || job.domain);
+      lnk.onclick = null;
       lnk.hidden = false;
     } else if (job.status === 'failed') {
       dot.className = 'dot dot-fail';
@@ -448,37 +609,73 @@ export const DASHBOARD_CLIENT_JS = `
       lnk.hidden = true;
     } else {
       dot.className = 'dot dot-warn';
-      const bp = job.batchProgress ? ' (' + job.batchProgress.completed + '/' + job.batchProgress.total + ')' : '';
-      txt.textContent = 'Running: ' + job.domain + ' · ' + job.stage + bp;
+      txt.textContent = 'Audit: ' + job.domain + ' · ' + job.stage;
       lnk.hidden = true;
     }
+  }
+
+  async function onJobTerminal(job) {
+    await refreshSidebarAndStatus();
+    if (location.hash === '#/sheet' || location.hash === '' || location.hash === '#/') {
+      await renderSheetView();
+    } else if (job.auditId && location.hash.startsWith('#/audits/')) {
+      await renderAuditWorkspace(job.auditId);
+    }
+  }
+
+  function startJobPollingFallback(jobId) {
+    if (activeJobPollers.has(jobId)) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch('/api/jobs/' + encodeURIComponent(jobId));
+        if (!res.ok) {
+          clearInterval(timer);
+          activeJobPollers.delete(jobId);
+          return;
+        }
+        const data = await res.json();
+        const u = data.job;
+        if (u) {
+          updateFloatingPill(u);
+          if (u.status === 'completed' || u.status === 'failed') {
+            clearInterval(timer);
+            activeJobPollers.delete(jobId);
+            await onJobTerminal(u);
+          }
+        }
+      } catch {
+        // retry next tick
+      }
+    }, 2500);
+    activeJobPollers.set(jobId, timer);
   }
 
   function watchBackgroundJob(job) {
     if (!job || !job.jobId) return;
     updateFloatingPill(job);
     if (job.status === 'completed' || job.status === 'failed') return;
-    if (activeJobSources.has(job.jobId)) return;
+    if (activeJobSources.has(job.jobId) || activeJobPollers.has(job.jobId)) return;
+
+    if (typeof EventSource === 'undefined') {
+      startJobPollingFallback(job.jobId);
+      return;
+    }
 
     const es = new EventSource('/api/jobs/' + encodeURIComponent(job.jobId) + '/events');
     activeJobSources.set(job.jobId, es);
     es.onmessage = async (ev) => {
       const u = JSON.parse(ev.data);
       updateFloatingPill(u);
-      const progMsg = $('na-prog-msg');
-      const progStage = $('na-prog-stage');
-      if (progMsg && progStage && location.hash.startsWith('#/new')) {
-        progMsg.textContent = u.message;
-        progStage.textContent = 'Stage: ' + u.stage + ' (' + u.elapsedSeconds + 's)';
-      }
       if (u.status === 'completed' || u.status === 'failed') {
         es.close();
         activeJobSources.delete(job.jobId);
-        await refreshSidebarAndStatus();
-        if (location.hash === '#/dashboard' || location.hash === '') {
-          renderDashboard();
-        }
+        await onJobTerminal(u);
       }
+    };
+    es.onerror = () => {
+      es.close();
+      activeJobSources.delete(job.jobId);
+      startJobPollingFallback(job.jobId);
     };
   }
 
@@ -496,277 +693,79 @@ export const DASHBOARD_CLIENT_JS = `
     }
   }
 
-  function renderNewAudit() {
-    $('topbar-crumb').textContent = 'Magnify / New Audit';
-    let draft = {};
-    try { draft = JSON.parse(localStorage.getItem('magnify.draft.newAudit') || '{}'); } catch { draft = {}; }
-
-    $('app-view').innerHTML = '<div class="page-wrap">' +
-      '<div class="card" style="max-width:720px;margin:0 auto">' +
-        '<h1 class="page-title" style="margin-bottom:4px">Run new audit</h1>' +
-        '<p class="page-sub" style="margin-bottom:20px">Runs 18 intelligence modules, captures desktop and mobile screenshots, and compiles Dual Client PDFs.</p>' +
-        '<form id="frm-new-audit">' +
-          '<div class="form-row-2">' +
-            '<div class="form-group"><label class="form-label" for="na-url">Business URL</label><input class="input" id="na-url" value="' + esc(draft.url || '') + '" required placeholder="https://example.co.za" /></div>' +
-            '<div class="form-group"><label class="form-label" for="na-scope">Business scope</label><select class="select" id="na-scope"><option value="auto">Auto-detect</option><option value="local">Local business</option><option value="national_ecommerce">E-commerce / National</option></select></div>' +
-          '</div>' +
-          '<div id="na-dup-notice" class="notice-banner" hidden style="margin-bottom:14px"></div>' +
-          '<div class="form-row-2">' +
-            '<div class="form-group"><label class="form-label" for="na-kw">Primary keyword</label><input class="input" id="na-kw" value="' + esc(draft.keyword || '') + '" placeholder="e.g. plumber, body lotion" /></div>' +
-            '<div class="form-group"><label class="form-label" for="na-city">City or region (optional)</label><input class="input" id="na-city" value="' + esc(draft.city || '') + '" placeholder="e.g. Johannesburg" /></div>' +
-          '</div>' +
-          '<div class="form-row-2">' +
-            '<div class="form-group"><label class="form-label" for="na-country">Country preset</label><select class="select" id="na-country"><option value="za">South Africa (za)</option><option value="us">United States (us)</option><option value="uk">United Kingdom (uk)</option><option value="au">Australia (au)</option></select></div>' +
-            '<div class="form-group"><label class="form-label" for="na-comps">Manual competitors (optional)</label><input class="input" id="na-comps" value="' + esc(draft.manualCompetitors || '') + '" placeholder="rival1.co.za, rival2.co.za" /></div>' +
-          '</div>' +
-          '<div class="checkbox-stack" style="margin:12px 0 18px">' +
-            '<label class="checkbox-row"><input type="checkbox" id="na-nocache" ' + (draft.noCache ? 'checked' : '') + ' /><span>Bypass local cache (fresh live fetch)</span></label>' +
-            '<label class="checkbox-row"><input type="checkbox" id="na-noai" ' + (draft.noAi ? 'checked' : '') + ' /><span>Offline deterministic mode (skip Gemini)</span></label>' +
-            '<label class="checkbox-row"><input type="checkbox" id="na-fullpsi" ' + (draft.fullCompetitorPsi ? 'checked' : '') + ' /><span>Run Desktop PSI on competitors too</span></label>' +
-            '<label class="checkbox-row"><input type="checkbox" id="na-skipvis" ' + (draft.skipVisuals ? 'checked' : '') + ' /><span>Skip Playwright screenshots (faster headless run)</span></label>' +
-            '<label class="checkbox-row"><input type="checkbox" id="na-leanserp" ' + (draft.leanSerpMode ? 'checked' : '') + ' /><span>Lean SERP mode (saves ~50% Bright Data credits)</span></label>' +
-          '</div>' +
-          '<div style="display:flex;align-items:center;gap:14px">' +
-            '<button type="submit" class="btn btn-primary">Run Magnify audit</button>' +
-            '<button type="button" class="btn btn-sm" id="btn-na-clear">Clear draft</button>' +
-          '</div>' +
-        '</form>' +
-        '<div id="na-progress" hidden style="margin-top:20px;border-top:1px solid var(--border-hairline);padding-top:16px">' +
-          '<div style="font-weight:600;margin-bottom:6px" id="na-prog-msg">Starting...</div>' +
-          '<div style="font-size:12.5px;color:var(--text-secondary)" id="na-prog-stage"></div>' +
-        '</div>' +
-      '</div>' +
-    '</div>';
-
-    if (draft.businessScope) $('na-scope').value = draft.businessScope;
-    if (draft.country) $('na-country').value = draft.country;
-
-    const saveDraft = () => {
-      const data = {
-        url: $('na-url').value,
-        businessScope: $('na-scope').value,
-        keyword: $('na-kw').value,
-        city: $('na-city').value,
-        country: $('na-country').value,
-        manualCompetitors: $('na-comps').value,
-        noCache: $('na-nocache').checked,
-        noAi: $('na-noai').checked,
-        fullCompetitorPsi: $('na-fullpsi').checked,
-        skipVisuals: $('na-skipvis').checked,
-        leanSerpMode: $('na-leanserp').checked,
-      };
-      localStorage.setItem('magnify.draft.newAudit', JSON.stringify(data));
-    };
-
-    const checkDuplicateUrl = () => {
-      const raw = ($('na-url').value || '').trim().toLowerCase();
-      const notice = $('na-dup-notice');
-      if (!raw) { notice.hidden = true; return; }
-      const cleaned = raw.replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0];
-      const match = auditsCache.find((a) => a.domain.toLowerCase() === cleaned || cleaned.endsWith('.' + a.domain.toLowerCase()));
-      if (match) {
-        const days = Math.max(0, Math.round((Date.now() - Date.parse(match.auditedAt)) / 86400000));
-        const ageTxt = days === 0 ? 'today' : (days === 1 ? '1 day ago' : days + ' days ago');
-        const sc = match.v3Score != null ? match.v3Score : match.healthScore;
-        notice.innerHTML = 'Already audited ' + ageTxt + ' (Score ' + sc + '/100) — <a href="#/audits/' + encodeURIComponent(match.id) + '" style="font-weight:600;color:var(--navy-deep)">Open existing audit</a>';
-        notice.hidden = false;
-      } else {
-        notice.hidden = true;
-      }
-    };
-
-    ['na-url', 'na-scope', 'na-kw', 'na-city', 'na-country', 'na-comps', 'na-nocache', 'na-noai', 'na-fullpsi', 'na-skipvis', 'na-leanserp'].forEach((fid) => {
-      $(fid).addEventListener('input', () => { saveDraft(); if (fid === 'na-url') checkDuplicateUrl(); });
-      $(fid).addEventListener('change', saveDraft);
-    });
-    checkDuplicateUrl();
-
-    $('btn-na-clear').addEventListener('click', () => {
-      localStorage.removeItem('magnify.draft.newAudit');
-      renderNewAudit();
-    });
-
-    $('frm-new-audit').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const compsRaw = $('na-comps').value.trim();
-      const body = {
-        url: $('na-url').value.trim(),
-        businessScope: $('na-scope').value,
-        keyword: $('na-kw').value.trim() || undefined,
-        city: $('na-city').value.trim() || undefined,
-        country: $('na-country').value,
-        manualCompetitors: compsRaw ? compsRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
-        noCache: $('na-nocache').checked,
-        noAi: $('na-noai').checked,
-        fullCompetitorPsi: $('na-fullpsi').checked,
-        skipVisuals: $('na-skipvis').checked,
-        leanSerpMode: $('na-leanserp').checked,
-      };
-      const res = await fetch('/api/audits/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        showToast(err.error || 'Failed to start audit');
-        return;
-      }
-      localStorage.removeItem('magnify.draft.newAudit');
-      const { job } = await res.json();
-      $('na-progress').hidden = false;
-      $('na-prog-msg').textContent = job.message;
-      watchBackgroundJob(job);
-    });
-  }
-
-  async function renderBatch() {
-    $('topbar-crumb').textContent = 'Magnify / Batch Queue';
-    let batchDraft = {};
-    try { batchDraft = JSON.parse(localStorage.getItem('magnify.draft.batch') || '{}'); } catch { batchDraft = {}; }
-
-    let resumeBannerHtml = '';
-    try {
-      const qRes = await fetch('/api/batch/state');
-      if (qRes.ok) {
-        const qData = await qRes.json();
-        const st = qData.state;
-        if (st && st.items && st.items.length) {
-          const done = st.items.filter((i) => i.status === 'completed' || i.status === 'failed').length;
-          const rem = st.items.filter((i) => i.status === 'pending').length;
-          if (rem > 0) {
-            resumeBannerHtml = '<div class="notice-banner" id="batch-resume-banner" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
-              '<span>' + done + ' of ' + st.items.length + ' completed before last restart</span>' +
-              '<div style="display:flex;gap:8px"><button type="button" class="btn btn-sm btn-primary" id="btn-batch-resume">Resume remaining ' + rem + '</button><button type="button" class="btn btn-sm" id="btn-batch-clear">Clear</button></div>' +
-            '</div>';
-          }
-        }
-      }
-    } catch { /* ignore */ }
-
-    $('app-view').innerHTML = '<div class="page-wrap">' +
-      '<div class="card" style="max-width:880px;margin:0 auto">' +
-        '<h1 class="page-title" style="margin-bottom:4px">Batch CSV queue</h1>' +
-        '<p class="page-sub" style="margin-bottom:16px">Paste leads (url, keyword, city, scope) or upload an Outscraper CSV to run sequentially.</p>' +
-        resumeBannerHtml +
-        '<div class="form-group"><input type="file" id="batch-file" accept=".csv,text/csv" /></div>' +
-        '<div class="form-group"><textarea class="textarea" id="batch-csv" rows="6" placeholder="https://example.co.za, plumber, Johannesburg, local">' + esc(batchDraft.csvText || '') + '</textarea></div>' +
-        '<div class="checkbox-stack" style="margin-bottom:14px"><label class="checkbox-row"><input type="checkbox" id="batch-leanserp" ' + (batchDraft.leanSerpMode ? 'checked' : '') + ' /><span>Lean SERP mode for batch (saves ~50% SERP credits)</span></label></div>' +
-        '<div style="display:flex;gap:10px;margin-bottom:16px"><button type="button" class="btn" id="btn-batch-parse">Preview parsed leads</button><button type="button" class="btn btn-primary" id="btn-batch-start">Start batch queue</button></div>' +
-        '<div id="batch-status"></div>' +
-      '</div>' +
-    '</div>';
-
-    const saveBatchDraft = () => {
-      localStorage.setItem('magnify.draft.batch', JSON.stringify({
-        csvText: $('batch-csv').value,
-        leanSerpMode: $('batch-leanserp').checked,
-      }));
-    };
-    $('batch-csv').addEventListener('input', saveBatchDraft);
-    $('batch-leanserp').addEventListener('change', saveBatchDraft);
-
-    if ($('btn-batch-resume')) {
-      $('btn-batch-resume').addEventListener('click', async () => {
-        const res = await fetch('/api/batch/resume', { method: 'POST' });
-        if (res.ok) {
-          const d = await res.json();
-          showToast('Resumed ' + d.jobs.length + ' pending lead(s)');
-          if (d.jobs[0]) watchBackgroundJob(d.jobs[0]);
-          renderBatch();
-        }
-      });
-    }
-    if ($('btn-batch-clear')) {
-      $('btn-batch-clear').addEventListener('click', async () => {
-        await fetch('/api/batch/clear', { method: 'POST' });
-        renderBatch();
-      });
-    }
-
-    let parsedLeads = [];
-    $('batch-file').addEventListener('change', async (e) => {
-      const f = e.target.files[0];
-      if (!f) return;
-      $('batch-csv').value = await f.text();
-      saveBatchDraft();
-    });
-    $('btn-batch-parse').addEventListener('click', async () => {
-      const res = await fetch('/api/audits/parse-csv', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ csvText: $('batch-csv').value, defaultCountry: 'za' }),
-      });
-      const d = await res.json();
-      parsedLeads = d.leads || [];
-      $('batch-status').innerHTML = '<div class="badge badge-neutral">' + parsedLeads.length + ' lead(s) parsed</div>';
-    });
-    $('btn-batch-start').addEventListener('click', async () => {
-      if (!parsedLeads.length) {
-        const res = await fetch('/api/audits/parse-csv', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ csvText: $('batch-csv').value, defaultCountry: 'za' }),
-        });
-        parsedLeads = (await res.json()).leads || [];
-      }
-      if (!parsedLeads.length) return showToast('No valid leads found');
-      const lean = $('batch-leanserp').checked;
-      const leadsWithOpts = parsedLeads.map((l) => ({ ...l, leanSerpMode: lean }));
-      const res = await fetch('/api/audits/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ leads: leadsWithOpts }),
-      });
-      localStorage.removeItem('magnify.draft.batch');
-      const { jobs } = await res.json();
-      if (jobs[0]) watchBackgroundJob(jobs[0]);
-      $('batch-status').innerHTML = '<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Status</th><th>Links</th></tr></thead><tbody>' +
-        jobs.map((j) => '<tr id="bj-' + esc(j.jobId) + '"><td class="mono">' + esc(j.domain) + '</td><td class="bj-st">' + esc(j.status) + '</td><td class="bj-lk">—</td></tr>').join('') +
-      '</tbody></table></div>';
-      jobs.forEach((j) => {
-        const es = new EventSource('/api/jobs/' + encodeURIComponent(j.jobId) + '/events');
-        es.onmessage = async (ev) => {
-          const u = JSON.parse(ev.data);
-          const row = $('bj-' + j.jobId);
-          if (row) row.querySelector('.bj-st').textContent = u.status + ' (' + u.stage + ')';
-          if (u.status === 'completed') {
-            es.close();
-            const enc = encodeURIComponent(u.auditId || u.domain);
-            if (row) row.querySelector('.bj-lk').innerHTML = '<a class="btn btn-sm" href="#/audits/' + enc + '">Open</a> <a class="btn btn-sm" href="/api/audits/' + enc + '/brief/pdf?inline=1" target="_blank">2p Brief</a> <a class="btn btn-sm" href="/api/audits/' + enc + '/dossier/pdf?inline=1" target="_blank">8p Dossier</a>';
-            await refreshSidebarAndStatus();
-          } else if (u.status === 'failed') {
-            es.close();
-          }
-        };
-      });
-    });
-  }
-
   async function renderSettings() {
     $('topbar-crumb').textContent = 'Magnify / Branding & Settings';
-    const [bRes, blRes] = await Promise.all([fetch('/api/branding'), fetch('/api/blocklist')]);
+    const [opRes, bRes, blRes, gRes, supRes] = await Promise.all([
+      fetch('/api/operator').catch(() => null),
+      fetch('/api/branding'),
+      fetch('/api/blocklist'),
+      fetch('/api/oauth/gmail/status').catch(() => null),
+      fetch('/api/suppression').catch(() => null),
+    ]);
+    const opData = opRes && opRes.ok ? await opRes.json() : { operator: {} };
+    const op = opData.operator || {};
     const bData = await bRes.json();
     const blData = await blRes.json();
+    const gData = gRes && gRes.ok ? await gRes.json() : { connections: [] };
+    const supData = supRes && supRes.ok ? await supRes.json() : { entries: [] };
+
+    const gmailConns = gData.connections || [];
+    const primaryGmail = gmailConns[0] || null;
+    const supEntries = supData.entries || [];
+    const hashQuery = (location.hash.split('?')[1] || '');
+    const hashParams = new URLSearchParams(hashQuery);
+    const gmailParam = hashParams.get('gmail');
+    const gmailErr = hashParams.get('gmail_error');
+    const gmailEmailParam = hashParams.get('email');
     const br = bData.branding;
     const apis = Object.values((systemStatus && systemStatus.apis) || {});
     const usage = (systemStatus && systemStatus.usage) || {};
     const caps = (systemStatus && systemStatus.usageCaps) || { brightDataSerp: 5000, serperSerp: 2500, openPageRankDomains: 30000 };
     const domains = blData.domains || [];
+
     const quotaRow = (label, used, cap) => {
       const val = Number(used || 0);
       const pct = cap ? Math.min(100, Math.round((val / cap) * 100)) : 0;
-      const barCol = pct >= 85 ? 'var(--fail-fg)' : pct >= 60 ? 'var(--warn-fg)' : 'var(--ink)';
+      const barCol = pct >= 85 ? 'var(--fail-fg)' : pct >= 60 ? 'var(--warn-fg)' : 'var(--navy-main)';
       return '<div style="display:flex;flex-direction:column;gap:4px">' +
         '<div style="display:flex;justify-content:space-between;font-size:13px"><span>' + esc(label) + '</span><span class="mono">' + val.toLocaleString() + (cap ? ' / ' + cap.toLocaleString() : ' calls') + '</span></div>' +
         (cap ? '<div style="height:6px;background:var(--bg-subtle);border-radius:999px;overflow:hidden"><div style="height:100%;width:' + pct + '%;background:' + barCol + '"></div></div>' : '') +
       '</div>';
     };
 
-    $('app-view').innerHTML = '<div class="page-wrap" style="display:flex;flex-direction:column;gap:20px">' +
+    $('app-view').innerHTML = '<div class="page-wrap">' +
+      /* Operator & Outreach Defaults (U11) */
+      '<div class="card" id="operator-profile-card">' +
+        '<h1 class="page-title" style="margin-bottom:4px">Operator &amp; Outreach Defaults</h1>' +
+        '<p class="page-sub" style="margin-bottom:16px">Configure your sender identity, physical postal address (required by CAN-SPAM/POPIA before creating Gmail drafts), booking link, and daily send window.</p>' +
+        '<form id="frm-operator">' +
+          '<div class="form-row-2">' +
+            '<div class="form-group"><label class="form-label" for="op-display-name">Sender display name</label><input class="input" id="op-display-name" value="' + esc(op.displayName || '') + '" required /></div>' +
+            '<div class="form-group"><label class="form-label" for="op-booking">Booking / qualification link</label><input class="input" id="op-booking" value="' + esc(op.bookingLink || '') + '" placeholder="https://calendly.com/your-agency/15min" /></div>' +
+          '</div>' +
+          '<div class="form-group">' +
+            '<label class="form-label" for="op-postal">Physical postal address (compliance footer)</label>' +
+            '<input class="input" id="op-postal" value="' + esc(op.physicalPostalAddress || '') + '" placeholder="123 Main Rd, Sandton, Johannesburg, 2196" />' +
+          '</div>' +
+          '<div class="form-row-3">' +
+            '<div class="form-group"><label class="form-label" for="op-cap">Daily send cap</label><input class="input num" type="number" min="1" max="200" id="op-cap" value="' + esc(op.dailySendCap || 25) + '" /></div>' +
+            '<div class="form-group"><label class="form-label" for="op-tz">Timezone</label><input class="input mono" id="op-tz" value="' + esc(op.timezone || 'UTC') + '" placeholder="Africa/Johannesburg" /></div>' +
+            '<div class="form-group"><label class="form-label">Send window (UTC)</label>' +
+              '<div style="display:flex;gap:8px;align-items:center">' +
+                '<input class="input mono" id="op-win-start" value="' + esc(op.sendWindowStartUtc || '07:00') + '" placeholder="07:00" />' +
+                '<span>to</span>' +
+                '<input class="input mono" id="op-win-end" value="' + esc(op.sendWindowEndUtc || '15:00') + '" placeholder="15:00" />' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<button type="submit" class="btn btn-primary btn-sm" id="btn-op-save">Save Operator Defaults</button>' +
+        '</form>' +
+      '</div>' +
+
+      /* Agency Branding Studio */
       '<div class="card">' +
-        '<h1 class="page-title" style="margin-bottom:4px">Agency Branding Studio</h1>' +
-        '<p class="page-sub" style="margin-bottom:16px">Customize how your brand appears on every 2-Page Brief &amp; 8-Page Dossier. New audits use this immediately; click Re-apply Branding inside any existing audit to update its PDFs in ~2s.</p>' +
+        '<h2 style="font-size:18px;margin-bottom:4px">Agency Branding Studio</h2>' +
+        '<p class="page-sub" style="margin-bottom:16px">Customize how your brand appears on every 2-Page Brief &amp; 8-Page Dossier.</p>' +
         '<form id="frm-branding">' +
           '<div class="form-row-2">' +
             '<div class="form-group"><label class="form-label" for="br-name">Agency Name</label><input class="input" id="br-name" value="' + esc(br.agencyName) + '" required /></div>' +
@@ -786,7 +785,7 @@ export const DASHBOARD_CLIENT_JS = `
           '<div class="form-group">' +
             '<label class="form-label">Agency Logo (PNG, JPG, SVG — max 250 KB)</label>' +
             '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
-              (bData.logoDataUri ? '<img id="br-logo-prev" src="' + bData.logoDataUri + '" alt="Agency logo" style="height:36px;border:1px solid var(--border);border-radius:6px;padding:3px" />' : '<span id="br-logo-prev" style="font-size:12.5px;color:var(--text-muted)">No logo uploaded</span>') +
+              (bData.logoDataUri ? '<img id="br-logo-prev" src="' + bData.logoDataUri + '" alt="Agency logo" style="height:36px;border:1px solid var(--border-hairline);border-radius:6px;padding:3px" />' : '<span id="br-logo-prev" style="font-size:12.5px;color:var(--text-muted)">No logo uploaded</span>') +
               '<input type="file" id="br-logo-file" accept=".png,.jpg,.jpeg,.svg" />' +
               '<button type="button" class="btn btn-sm" id="btn-logo-remove">Remove Logo</button>' +
             '</div>' +
@@ -799,11 +798,58 @@ export const DASHBOARD_CLIENT_JS = `
             '<div class="form-group"><label class="form-label" for="br-bcta-b">2-Page Brief CTA Body</label><textarea class="textarea" id="br-bcta-b">' + esc(br.briefCtaBody) + '</textarea></div>' +
             '<div class="form-group"><label class="form-label" for="br-dcta-b">8-Page Dossier CTA Body</label><textarea class="textarea" id="br-dcta-b">' + esc(br.dossierCtaBody) + '</textarea></div>' +
           '</div>' +
-          '<button type="submit" class="btn btn-primary">Save Agency Branding</button>' +
+          '<button type="submit" class="btn btn-primary btn-sm">Save Agency Branding</button>' +
         '</form>' +
       '</div>' +
 
-      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">' +
+      '<div class="grid-2">' +
+        '<div class="card" id="gmail-oauth-card"><h3 style="font-size:16px;margin-bottom:8px">Gmail OAuth2 Connection (Drafts-Only)</h3>' +
+          (gmailErr
+            ? '<div style="padding:10px 12px;border-radius:8px;background:var(--fail-bg);color:var(--fail-fg);font-size:13px;margin-bottom:10px"><strong>Gmail Connection Failed:</strong> ' + esc(gmailErr) + '</div>'
+            : gmailParam === 'connected'
+              ? '<div style="padding:10px 12px;border-radius:8px;background:var(--pass-bg);color:var(--pass-fg);font-size:13px;margin-bottom:10px"><strong>Gmail Connected:</strong> ' + esc(gmailEmailParam || (primaryGmail && primaryGmail.senderEmail) || 'Account linked') + ' is ready to create drafts.</div>'
+              : '') +
+          (primaryGmail
+            ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:var(--bg-subtle);border-radius:8px;margin-bottom:10px;font-size:13px">' +
+                '<div><strong class="mono">' + esc(primaryGmail.senderEmail) + '</strong> <span style="color:var(--text-secondary)">(' + esc(primaryGmail.accountType) + ')</span></div>' +
+                '<span class="badge ' + (primaryGmail.status === 'connected' ? 'badge-pass' : 'badge-fail') + '">' + esc(primaryGmail.status) + '</span>' +
+              '</div>'
+            : '<div style="font-size:13px;color:var(--text-muted);margin-bottom:10px">No Gmail account connected yet.</div>') +
+          '<p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:8px">Magnify requests <code>gmail.compose</code> + <code>gmail.readonly</code> only (never <code>gmail.send</code>). Publish your Google OAuth app to <strong>In Production</strong> or <strong>Internal</strong> to prevent 7-day Testing token expiry.</p>' +
+          '<p style="font-size:12px;color:var(--text-muted);margin-bottom:12px">Ensure your sending domain has valid SPF and DMARC records before sending drafts.</p>' +
+          '<a href="/api/oauth/gmail/start" class="btn btn-primary btn-sm">' + (primaryGmail ? 'Reconnect Gmail' : 'Connect Gmail') + '</a>' +
+        '</div>' +
+
+        /* Active Suppression List Manager (U11) */
+        '<div class="card" id="suppression-panel"><h3 style="font-size:16px;margin-bottom:8px">Active Suppression List (' + supEntries.length + ')</h3>' +
+          '<p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:10px">Checked before every outreach draft and sequence step.</p>' +
+          '<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">' +
+            '<input class="input" id="sup-val-inp" placeholder="email@domain.com or domain.com" style="flex:1;min-width:170px" />' +
+            '<select class="select" id="sup-reason-sel" style="width:auto">' +
+              '<option value="manual_block">Manual block</option>' +
+              '<option value="unsubscribed">Unsubscribed</option>' +
+              '<option value="hard_bounce">Hard bounce</option>' +
+              '<option value="negative_reply">Negative reply</option>' +
+              '<option value="competitor_or_client">Competitor / client</option>' +
+            '</select>' +
+            '<button type="button" class="btn btn-sm btn-primary" id="btn-sup-add">Suppress</button>' +
+          '</div>' +
+          '<div id="sup-list">' +
+            (supEntries.length === 0
+              ? '<div style="font-size:12.5px;color:var(--text-muted)">No suppressed emails or domains yet.</div>'
+              : '<div class="table-wrap"><table><thead><tr><th>Type</th><th>Value</th><th>Reason</th><th>Action</th></tr></thead><tbody>' +
+                  supEntries.map((s) =>
+                    '<tr>' +
+                      '<td><span class="badge badge-neutral">' + esc(s.entryType) + '</span></td>' +
+                      '<td class="mono" style="font-size:12px">' + esc(s.value) + '</td>' +
+                      '<td style="font-size:12px">' + esc(s.reason) + '</td>' +
+                      '<td><button type="button" class="btn btn-sm btn-danger" data-sup-del="' + esc(s.id) + '">Remove</button></td>' +
+                    '</tr>'
+                  ).join('') +
+                '</tbody></table></div>') +
+          '</div>' +
+        '</div>' +
+
         '<div class="card"><h3 style="font-size:16px;margin-bottom:10px">Free Quota Meter (' + esc(usage.month || 'This month') + ')</h3>' +
           '<p style="font-size:12.5px;color:var(--text-muted);margin-bottom:12px">Live uncached API calls this month. Cache hits do not consume quota.</p>' +
           '<div style="display:flex;flex-direction:column;gap:10px">' +
@@ -815,27 +861,75 @@ export const DASHBOARD_CLIENT_JS = `
             quotaRow('Audits completed', usage.auditsRunThisMonth, null) +
           '</div>' +
         '</div>' +
+
         '<div class="card"><h3 style="font-size:16px;margin-bottom:10px">Live API &amp; Integration Status</h3>' +
-          '<div style="display:flex;flex-direction:column;gap:8px">' +
+          '<div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px">' +
             apis.map((a) => '<div style="display:flex;justify-content:space-between;align-items:center"><span>' + esc(a.label) + '</span><span class="badge ' + (a.configured ? 'badge-pass' : 'badge-warn') + '">' + (a.configured ? 'Configured' : 'Unset') + '</span></div>').join('') +
           '</div>' +
-        '</div>' +
-        '<div class="card"><h3 style="font-size:16px;margin-bottom:10px">Custom Directory Blocklist (' + domains.length + ')</h3>' +
+          '<h3 style="font-size:15px;margin-bottom:8px">Custom Directory Blocklist (' + domains.length + ')</h3>' +
           '<div style="display:flex;gap:8px;margin-bottom:10px"><input class="input" id="bl-add-inp" placeholder="directory.co.za" /><button type="button" class="btn btn-sm" id="btn-bl-add">Add</button></div>' +
           '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
             domains.map((d) => '<span class="swatch-pill">' + esc(d) + ' <button type="button" data-bl-del="' + esc(d) + '" style="border:none;background:none;cursor:pointer;color:var(--fail-fg)">×</button></span>').join('') +
           '</div>' +
         '</div>' +
-        '<div class="card" id="gmail-oauth-card"><h3 style="font-size:16px;margin-bottom:8px">Gmail OAuth2 Connection (Drafts-Only)</h3>' +
-          '<p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:10px">Magnify requests <code>gmail.compose</code> + <code>gmail.readonly</code> only. Publish your Google OAuth app to <strong>In Production</strong> or <strong>Internal</strong> to avoid 7-day token expiry.</p>' +
-          '<a href="/api/oauth/gmail/start" class="btn btn-primary btn-sm">Connect / Reconnect Gmail</a>' +
-        '</div>' +
-        '<div class="card" id="suppression-panel"><h3 style="font-size:16px;margin-bottom:8px">Suppression List (Opt-Outs &amp; Bounces)</h3>' +
-          '<div style="display:flex;gap:8px;margin-bottom:8px"><input class="input" id="sup-val-inp" placeholder="email@domain.com or domain.com" /><button type="button" class="btn btn-sm" id="btn-sup-add">Suppress</button></div>' +
-          '<div id="sup-list" style="font-size:12.5px;color:var(--text-secondary)">Checked before every draft.</div>' +
-        '</div>' +
       '</div>' +
     '</div>';
+
+    /* Operator Profile submit */
+    $('frm-operator').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {
+        displayName: $('op-display-name').value.trim(),
+        physicalPostalAddress: $('op-postal').value.trim(),
+        bookingLink: $('op-booking').value.trim() || null,
+        dailySendCap: Number($('op-cap').value) || 25,
+        timezone: $('op-tz').value.trim() || 'UTC',
+        sendWindowStartUtc: $('op-win-start').value.trim() || '07:00',
+        sendWindowEndUtc: $('op-win-end').value.trim() || '15:00',
+      };
+      const res = await fetch('/api/operator', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        showToast('Operator defaults saved');
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Failed to save operator defaults');
+      }
+    });
+
+    /* Suppression CRUD */
+    $('btn-sup-add').addEventListener('click', async () => {
+      const val = ($('sup-val-inp').value || '').trim().toLowerCase();
+      const reason = $('sup-reason-sel').value || 'manual_block';
+      if (!val) { showToast('Enter an email or domain'); return; }
+      const entryType = val.includes('@') ? 'email' : 'domain';
+      const res = await fetch('/api/suppression', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entryType, value: val, reason }),
+      });
+      if (res.ok) {
+        showToast('Added to suppression list');
+        renderSettings();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Could not suppress entry');
+      }
+    });
+
+    document.querySelectorAll('[data-sup-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const sid = btn.getAttribute('data-sup-del');
+        const res = await fetch('/api/suppression/' + encodeURIComponent(sid), { method: 'DELETE' });
+        if (res.ok) {
+          showToast('Removed from suppression list');
+          renderSettings();
+        }
+      });
+    });
 
     $('br-dark-pick').addEventListener('input', () => { $('br-dark').value = $('br-dark-pick').value; });
     $('br-dark').addEventListener('input', () => { if (/^#[0-9a-fA-F]{6}$/.test($('br-dark').value)) $('br-dark-pick').value = $('br-dark').value; });
@@ -932,39 +1026,6 @@ export const DASHBOARD_CLIENT_JS = `
     $('fs-iframe').src = '/api/audits/' + encodeURIComponent(activeAudit.id) + '/dossier/preview?t=' + Date.now();
   });
 
-  function renderIntakeView() {
-    $('topbar-crumb').textContent = 'Magnify / Intake & Audits';
-    $('app-view').innerHTML =
-      '<div class="page-wrap">' +
-        '<div style="margin-bottom:20px">' +
-          '<h1 class="page-title">Lead Intake &amp; Audit Runner</h1>' +
-          '<p class="page-sub">Choose between $0 Pre-Screen triage or Full Deep Audit + Dual PDFs, or import leads via CSV with contact columns.</p>' +
-        '</div>' +
-        '<div class="card" style="margin-bottom:16px">' +
-          '<label style="display:block;font-size:13px;font-weight:600;margin-bottom:6px">Audit Run Mode</label>' +
-          '<select class="select" id="intake-mode-select">' +
-            '<option value="prescreen">Pre-Screen First — $0 SERP/Actions (Edge PSI + Contact Discovery)</option>' +
-            '<option value="full_deep">Full Deep Audit + Dual PDFs (2p Brief + 8p Dossier)</option>' +
-          '</select>' +
-        '</div>' +
-        '<div id="intake-sub-host"></div>' +
-      '</div>';
-    renderNewAudit();
-    const firstWrap = $('app-view').querySelector('.page-wrap');
-    if (firstWrap) {
-      const modeBar = document.createElement('div');
-      modeBar.className = 'card';
-      modeBar.style.marginBottom = '16px';
-      modeBar.innerHTML =
-        '<label style="display:block;font-size:13px;font-weight:600;margin-bottom:6px">2-Mode Run Selector</label>' +
-        '<select class="select" id="intake-mode-select">' +
-          '<option value="prescreen">Pre-Screen First — $0 SERP/Actions</option>' +
-          '<option value="full_deep">Full Deep Audit + Dual PDFs</option>' +
-        '</select>';
-      firstWrap.insertBefore(modeBar, firstWrap.firstChild);
-    }
-  }
-
   const swapCancel = $('btn-swap-cancel');
   if (swapCancel) swapCancel.addEventListener('click', () => $('dlg-swap-competitor').close());
   const swapConfirm = $('btn-swap-confirm');
@@ -985,9 +1046,14 @@ export const DASHBOARD_CLIENT_JS = `
       });
       if (res.ok) {
         const data = await res.json();
-        activeAudit = { id, report: data.report };
-        showToast('Competitor swapped & PDFs recompiled!');
-        renderAuditWorkspace(id);
+        if (data.queued && data.job) {
+          watchBackgroundJob(data.job);
+          showToast('Competitor swap queued');
+        } else {
+          activeAudit = { id, report: data.report };
+          showToast('Competitor swapped & PDFs recompiled');
+          renderAuditWorkspace(id);
+        }
       } else {
         const err = await res.json().catch(() => ({}));
         showToast(err.error || 'Swap failed');
@@ -996,33 +1062,54 @@ export const DASHBOARD_CLIENT_JS = `
   }
 
   async function route() {
-    const h = location.hash || '#/dashboard';
+    const rawHash = location.hash || '#/sheet';
+    const pathHash = rawHash.split('?')[0];
+    const resolvedNav = (pathHash === '#/' || pathHash === '#/dashboard' || pathHash === '#/intake')
+      ? 'sheet'
+      : (pathHash.startsWith('#/outreach') ? 'outreach'
+        : pathHash.startsWith('#/inbox') ? 'inbox'
+        : pathHash.startsWith('#/pipeline') ? 'pipeline'
+        : pathHash.startsWith('#/settings') ? 'settings'
+        : pathHash.startsWith('#/sheet') ? 'sheet' : '');
+
     document.querySelectorAll('.nav-link').forEach((a) => {
-      a.classList.toggle('active', h.startsWith('#/' + a.getAttribute('data-nav')));
+      a.classList.toggle('active', resolvedNav !== '' && a.getAttribute('data-nav') === resolvedNav);
     });
 
     if (!systemStatus) await refreshSidebarAndStatus();
 
-    if (h.startsWith('#/audits/')) {
-      const id = decodeURIComponent(h.slice('#/audits/'.length));
+    if (pathHash.startsWith('#/audits/')) {
+      const id = decodeURIComponent(pathHash.slice('#/audits/'.length));
       await renderAuditWorkspace(id);
-    } else if (h.startsWith('#/intake')) {
-      renderIntakeView();
-    } else if (h.startsWith('#/outreach')) {
+    } else if (pathHash.startsWith('#/outreach')) {
       await renderOutreachView();
-    } else if (h.startsWith('#/inbox')) {
+    } else if (pathHash.startsWith('#/inbox')) {
       await renderInboxView();
-    } else if (h.startsWith('#/pipeline')) {
+    } else if (pathHash.startsWith('#/pipeline')) {
       await renderPipelineView();
-    } else if (h.startsWith('#/new')) {
-      renderNewAudit();
-    } else if (h.startsWith('#/batch')) {
-      renderBatch();
-    } else if (h.startsWith('#/settings')) {
+    } else if (pathHash.startsWith('#/settings')) {
       await renderSettings();
+    } else if (pathHash === '#/intake') {
+      await renderSheetView();
+      if (typeof toggleIntakePanel === 'function') toggleIntakePanel(true);
     } else {
-      renderDashboard();
+      await renderSheetView();
     }
+  }
+
+  const topbarNewLead = $('btn-topbar-new-lead');
+  if (topbarNewLead) {
+    topbarNewLead.addEventListener('click', async () => {
+      const pathHash = (location.hash || '#/sheet').split('?')[0];
+      const onSheet = pathHash === '#/sheet' || pathHash === '#/' || pathHash === '#/dashboard' || pathHash === '#/intake';
+      if (!onSheet) {
+        location.hash = '#/sheet';
+        await new Promise((r) => setTimeout(r, 60));
+        if (typeof toggleIntakePanel === 'function') toggleIntakePanel(true);
+      } else if (typeof toggleIntakePanel === 'function') {
+        toggleIntakePanel();
+      }
+    });
   }
 
   window.addEventListener('hashchange', route);

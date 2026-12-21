@@ -1,3 +1,5 @@
+import type { EmailTemplateRecord, StoragePorts } from "../core/ports/repositories.js";
+
 export interface SeedOutreachTemplate {
   stepOrder: number;
   delayDays: number;
@@ -68,3 +70,71 @@ export const SEED_OUTREACH_TEMPLATES: SeedOutreachTemplate[] = [
     ].join("\n"),
   },
 ];
+
+export const DEFAULT_SEQUENCE_NAME = "Default 4-Step Audit Sequence";
+
+export async function ensureDefaultOutreachSeed(
+  ports: StoragePorts,
+  operatorId: string,
+): Promise<{ templatesSeeded: number; campaignSeeded: boolean }> {
+  let templatesSeeded = 0;
+  let campaignSeeded = false;
+
+  let templates = await ports.outreach.listTemplates(operatorId);
+  const seededByOrder = new Map<number, EmailTemplateRecord>();
+
+  if (templates.length === 0) {
+    const created: EmailTemplateRecord[] = [];
+    for (const seed of SEED_OUTREACH_TEMPLATES) {
+      const tpl = await ports.outreach.createTemplate({
+        operatorId,
+        name: seed.name,
+        subjectTemplate: seed.subjectTemplate,
+        bodyTextTemplate: seed.bodyTextTemplate,
+        includeTrackingPixel: false,
+      });
+      created.push(tpl);
+      seededByOrder.set(seed.stepOrder, tpl);
+      templatesSeeded += 1;
+    }
+    templates = created;
+  } else {
+    for (const seed of SEED_OUTREACH_TEMPLATES) {
+      const match = templates.find((t) => t.name === seed.name);
+      if (match) seededByOrder.set(seed.stepOrder, match);
+    }
+  }
+
+  const [campaigns, conns] = await Promise.all([
+    ports.outreach.listCampaigns(operatorId),
+    ports.oauth.listByOperator(operatorId),
+  ]);
+  const connected = conns.find((c) => c.status === "connected");
+
+  if (campaigns.length === 0 && connected && templates.length > 0) {
+    const camp = await ports.outreach.createCampaign({
+      operatorId,
+      oauthConnectionId: connected.id,
+      name: DEFAULT_SEQUENCE_NAME,
+      dailyLimit: 25,
+      trackOpens: false,
+    });
+    if (camp.status !== "draft") {
+      await ports.outreach.updateCampaign(camp.id, { status: "draft" });
+    }
+    for (let i = 0; i < SEED_OUTREACH_TEMPLATES.length; i++) {
+      const seed = SEED_OUTREACH_TEMPLATES[i]!;
+      const tpl = seededByOrder.get(seed.stepOrder) ?? templates[Math.min(i, templates.length - 1)]!;
+      await ports.outreach.addCampaignStep({
+        campaignId: camp.id,
+        stepOrder: seed.stepOrder,
+        delayDays: seed.delayDays,
+        replyInSameThread: seed.replyInSameThread,
+        templateId: tpl.id,
+      });
+    }
+    campaignSeeded = true;
+  }
+
+  return { templatesSeeded, campaignSeeded };
+}

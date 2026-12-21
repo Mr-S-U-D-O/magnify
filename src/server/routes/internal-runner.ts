@@ -158,6 +158,70 @@ export function createInternalRunnerRoutes(options: {
     return c.json({ ok: true, artifactId: rec.id, r2Key, sizeBytes });
   });
 
+  // Download artifact binary from ArtifactStore (used by competitor_swap / recompile_pdfs runners)
+  router.get("/:jobId/artifacts/:kind", async (c) => {
+    const { ok } = await verifyRequest(c, c.env);
+    if (!ok) return c.json({ error: "Invalid runner signature" }, 401);
+
+    const jobId = c.req.param("jobId");
+    const kind = c.req.param("kind") as AuditArtifactRecord["kind"];
+    if (!SAFE_JOB_ID_RE.test(jobId) || !ALLOWED_ARTIFACT_KINDS.has(kind)) {
+      return c.json({ error: "Invalid jobId or artifact kind" }, 400);
+    }
+
+    const ports = options.getPorts(c.env);
+    const job = await ports.jobs.getById(jobId);
+    if (!job || !job.auditId) {
+      return c.json({ error: "Job or leased audit not found" }, 404);
+    }
+
+    const ext =
+      kind.endsWith("_pdf")
+        ? "pdf"
+        : kind.endsWith("_html")
+          ? "html"
+          : kind === "full_json"
+            ? "json"
+            : "jpg";
+    const [audit, artifacts] = await Promise.all([
+      ports.audits.getById(job.auditId),
+      ports.audits.listArtifacts(job.auditId),
+    ]);
+    const matched = artifacts.find((a) => a.kind === kind);
+    const candidateKeys = Array.from(
+      new Set(
+        [
+          matched?.r2Key,
+          `audits/${job.auditId}/${kind}.${ext}`,
+          kind === "full_json" ? audit?.reportR2Key : null,
+        ].filter((k): k is string => Boolean(k)),
+      ),
+    );
+
+    let obj: { data: Uint8Array; contentType?: string } | null = null;
+    for (const key of candidateKeys) {
+      obj = await ports.artifacts.get(key);
+      if (obj) break;
+    }
+
+    if (!obj) {
+      return c.json({ error: `Artifact "${kind}" not found` }, 404);
+    }
+
+    const defaultMime =
+      ext === "pdf"
+        ? "application/pdf"
+        : ext === "html"
+          ? "text/html; charset=utf-8"
+          : ext === "json"
+            ? "application/json; charset=utf-8"
+            : "image/jpeg";
+
+    return c.body(new Uint8Array(obj.data), 200, {
+      "Content-Type": obj.contentType ?? defaultMime,
+    });
+  });
+
   // Finalize job & persist scores, summary, contacts, and lead lifecycle state
   router.post("/:jobId/callback", async (c) => {
     const { ok, rawBuf } = await verifyRequest(c, c.env);
@@ -245,6 +309,8 @@ export function createInternalRunnerRoutes(options: {
         evidenceSummaryJson: body.evidenceSummaryJson ?? null,
         deltaVsPreviousJson: body.deltaVsPreviousJson ?? null,
         durationMs: body.durationMs ?? null,
+        micrositeEnabled: true,
+        reviewedByOperatorAt: nowIso,
         completedAt: nowIso,
       });
     }

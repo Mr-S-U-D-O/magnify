@@ -52,9 +52,16 @@ export function renderAndValidateOutreachEmail(input: {
   bodyTextTemplate: string;
   context: OutreachVariableContext;
   physicalPostalAddress: string;
+  requirePostalAddress?: boolean;
 }): PreSendGateResult {
   const errors: string[] = [];
   const lintWarnings: string[] = [];
+
+  if (input.requirePostalAddress && input.physicalPostalAddress.trim().length < 8) {
+    errors.push(
+      "Physical postal address (>= 8 chars) is required in Settings before creating Gmail drafts.",
+    );
+  }
 
   // Stage 1: AST Allowlist
   const syntax = validateTemplateSyntax(input.subjectTemplate, input.bodyTextTemplate);

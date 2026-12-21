@@ -50,6 +50,34 @@ function renderFixCard(fix: ClientFixCard, accentColor: string): string {
   </div>`;
 }
 
+function validAssetSrc(src: string | null | undefined): string | null {
+  if (typeof src !== "string") return null;
+  const trimmed = src.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("data:image/") || trimmed.startsWith("/")) return trimmed;
+  return null;
+}
+
+const COMPACT_BRIEF_STYLES = `
+  table.clean thead { display: table-header-group; }
+  table.clean th { white-space: nowrap; }
+  table.clean tr { break-inside: avoid; }
+  .card, .card-band { break-inside: avoid; }
+  body.pdf-compact-recovery { font-size: 8.4px !important; line-height: 1.28 !important; }
+  body.pdf-compact-recovery .page { padding: 7.5mm 10.5mm !important; }
+  body.pdf-compact-recovery .page-body { gap: 5px !important; }
+  body.pdf-compact-recovery .masthead-rule { margin-bottom: 4px !important; }
+  body.pdf-compact-recovery .page-header { padding-bottom: 4px !important; }
+  body.pdf-compact-recovery .section-title { font-size: 9.5px !important; margin-bottom: 3px !important; }
+  body.pdf-compact-recovery .card,
+  body.pdf-compact-recovery .card-band { padding: 5px 7px !important; }
+  body.pdf-compact-recovery .browser-frame img { max-height: 175px !important; }
+  body.pdf-compact-recovery .phone-frame img { max-height: 168px !important; }
+  body.pdf-compact-recovery table.clean th,
+  body.pdf-compact-recovery table.clean td { padding: 3px 5px !important; font-size: 7.6px !important; }
+  body.pdf-compact-recovery .snippet { font-size: 6.8px !important; padding: 3px 5px !important; margin-top: 2px !important; }
+`;
+
 export function renderExecutiveBriefHtml(params: {
   report: FullAuditReport;
   bundle: VerifiedEvidenceBundle;
@@ -71,8 +99,10 @@ export function renderExecutiveBriefHtml(params: {
     day: "numeric",
   });
 
-  const desktopImg = assets.desktopAnnotated ?? assets.desktopHero;
-  const mobileImg = assets.mobileAnnotated ?? assets.mobileHero;
+  const desktopImg = validAssetSrc(assets.desktopAnnotated) ?? validAssetSrc(assets.desktopHero);
+  const mobileImg = validAssetSrc(assets.mobileAnnotated) ?? validAssetSrc(assets.mobileHero);
+  const comp1Img = validAssetSrc(assets.competitor1Desktop);
+  const safeLogo = validAssetSrc(logoDataUri);
   const hasAnyVisual = Boolean(desktopImg || mobileImg);
   const annotations = (v3?.visualAnnotations ?? []).slice(0, 3);
 
@@ -128,7 +158,7 @@ export function renderExecutiveBriefHtml(params: {
 <head>
   <meta charset="utf-8" />
   <title>${esc(clientName)} — Executive Brief</title>
-  <style>${buildSharedPdfStyles(branding)}</style>
+  <style>${buildSharedPdfStyles(branding)}${COMPACT_BRIEF_STYLES}</style>
 </head>
 <body>
   <!-- PAGE 1: EDITORIAL MASTHEAD, LIVE PROOF & 6-PILLAR BREAKDOWN -->
@@ -147,7 +177,7 @@ export function renderExecutiveBriefHtml(params: {
             ${archetype ? `<span class="pill pill-accent">${esc(archetype.label)}</span>` : ""}
           </div>
           <div style="display:flex;align-items:center;gap:10px;">
-            ${renderAgencyMark(branding, logoDataUri)}
+            ${renderAgencyMark(branding, safeLogo)}
             ${renderScoreDonutSvg(score, confLabel, branding.accentColor)}
           </div>
         </div>
@@ -195,13 +225,13 @@ export function renderExecutiveBriefHtml(params: {
             <div style="font-size:8px;font-weight:500;color:#64748B;">${esc(clientName)} · ${esc(bundle.prospectDomain)}</div>
             <div style="font-size:12.5px;font-weight:600;color:${branding.primaryDark};">Competitor comparison &amp; priority fixes</div>
           </div>
-          ${renderAgencyMark(branding, logoDataUri)}
+          ${renderAgencyMark(branding, safeLogo)}
         </div>
       </div>
 
       <div>
         <div class="section-title">Competitor comparison (${esc(bundle.targetQuery)})</div>
-        <div style="display:grid;grid-template-columns:${assets.competitor1Desktop ? "67% 31%" : "1fr"};gap:2%;align-items:start;">
+        <div style="display:grid;grid-template-columns:${comp1Img ? "67% 31%" : "1fr"};gap:2%;align-items:start;">
           <div class="card" style="padding:6px 8px;">
             <table class="clean">
               <thead>
@@ -232,8 +262,8 @@ export function renderExecutiveBriefHtml(params: {
             </div>
           </div>
           ${
-            assets.competitor1Desktop
-              ? `<div>${renderDesktopMockup(assets.competitor1Desktop, comp1?.domain ?? "Top rival", 104, "Top rival")}</div>`
+            comp1Img
+              ? `<div>${renderDesktopMockup(comp1Img, comp1?.domain ?? "Top rival", 104, "Top rival")}</div>`
               : ""
           }
         </div>
@@ -242,7 +272,7 @@ export function renderExecutiveBriefHtml(params: {
       <div>
         <div class="section-title">Top 3 priority fixes</div>
         <div style="display:flex;flex-direction:column;gap:6px;">
-          ${dual.brief.topThreeFixes.map((fix) => renderFixCard(fix, branding.accentColor)).join("")}
+          ${dual.brief.topThreeFixes.slice(0, 3).map((fix) => renderFixCard(fix, branding.accentColor)).join("")}
         </div>
       </div>
 

@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { StoragePorts } from "../../core/ports/repositories.js";
 import type { FullAuditReport } from "../../orchestrator/full-audit.js";
+import { buildFullAuditEvidenceSummary } from "../../outreach/crm-sync-logic.js";
 import { newToken } from "../../utils/id.js";
 import { buildSqlStoragePorts, type SqlDriver, type SqlParam } from "../sqlite/sql-repositories.js";
 import { LocalArtifactStore } from "./local-artifact-store.js";
@@ -54,11 +55,14 @@ export async function createLocalStoragePorts(options: {
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
 
-  const migrationSql = await fsp.readFile(
-    path.resolve(process.cwd(), "migrations", "0001_init.sql"),
-    "utf-8",
-  );
-  db.exec(migrationSql);
+  const migrationsDir = path.resolve(process.cwd(), "migrations");
+  const migrationFiles = (await fsp.readdir(migrationsDir))
+    .filter((f) => f.endsWith(".sql"))
+    .sort((a, b) => a.localeCompare(b));
+  for (const migrationFile of migrationFiles) {
+    const migrationSql = await fsp.readFile(path.join(migrationsDir, migrationFile), "utf-8");
+    db.exec(migrationSql);
+  }
 
   const driver = new NodeSqliteDriver(db);
   const artifacts = new LocalArtifactStore(options.outputDir);
@@ -86,15 +90,27 @@ export async function createLocalStoragePorts(options: {
         const existingLead = await ports.leads.getByDomain(op.id, domain);
         if (existingLead?.latestAuditId) continue;
 
+        const companyName =
+          report.stage4?.bundle?.v3?.clientDisplayName ??
+          report.stage1?.modules?.uxCroBrand?.data?.brandProfile?.businessName ??
+          domain;
+
         const lead = await ports.leads.upsertByDomain(op.id, {
           registrableDomain: domain,
           normalizedUrl: report.stage1.target.normalizedUrl,
+          companyName,
           sourceType: "manual",
         });
 
         const score =
           report.v3HealthScore?.overallScore ?? report.stage1.healthScore?.overallScore ?? null;
         const archetypeId = report.decisionEngine?.archetype?.id ?? null;
+        const topComp = report.stage3?.matrix?.find((r) => r.role === "competitor")?.domain ?? null;
+
+        const evidenceSummary = buildFullAuditEvidenceSummary(report);
+
+        const existingBySlug = await ports.audits.getBySlug(domain);
+        const publicSlug = existingBySlug ? `${domain}-${newToken(4)}` : domain;
 
         const audit = await ports.audits.create({
           leadId: lead.id,
@@ -104,9 +120,42 @@ export async function createLocalStoragePorts(options: {
           v3HealthScore: report.v3HealthScore?.overallScore ?? null,
           confidence: report.v3HealthScore?.confidence ?? null,
           archetypeId,
+          topCompetitorDomain: topComp,
           reportR2Key: file,
-          publicSlug: newToken(14),
+          evidenceSummaryJson: JSON.stringify(evidenceSummary),
+          publicSlug,
         });
+
+        // Link existing disk artifacts (Brief PDF + Screenshots) if present in outputDir
+        const artifactCandidates: Array<{
+          kind: "brief_pdf" | "dossier_pdf" | "desktop_hero" | "competitor1_desktop";
+          relPath: string;
+          mimeType: string;
+        }> = [
+          { kind: "brief_pdf", relPath: `${domain}-executive-brief.pdf`, mimeType: "application/pdf" },
+          { kind: "dossier_pdf", relPath: `${domain}-full-dossier.pdf`, mimeType: "application/pdf" },
+          { kind: "desktop_hero", relPath: path.join(`${domain}-assets`, "desktop-hero.jpg"), mimeType: "image/jpeg" },
+          { kind: "competitor1_desktop", relPath: path.join(`${domain}-assets`, "competitor1-desktop.jpg"), mimeType: "image/jpeg" },
+        ];
+        for (const art of artifactCandidates) {
+          try {
+            const st = await fsp.stat(path.join(targetDir, art.relPath));
+            if (st.isFile()) {
+              await ports.audits.recordArtifact({
+                auditId: audit.id,
+                kind: art.kind,
+                r2Key: art.relPath,
+                mimeType: art.mimeType,
+                sizeBytes: st.size,
+                pageCount: null,
+                overflowCount: 0,
+              });
+            }
+          } catch {
+            // Optional file not present
+          }
+        }
+
         await ports.leads.setLatestAudit(lead.id, audit.id, score, archetypeId);
         await ports.leads.update(lead.id, { lifecycleState: "audited" });
         count += 1;

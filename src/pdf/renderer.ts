@@ -19,6 +19,7 @@ export interface PdfRenderResult {
   htmlPath: string;
   pageCount: number;
   overflowWarnings: string[];
+  brokenImages?: string[];
   fileSizeBytes?: number;
   recoveredOverflow?: boolean;
 }
@@ -33,6 +34,9 @@ export function countPdfPages(pdfBuffer: Buffer): number {
 }
 
 function injectCompactRecoveryClass(html: string): string {
+  if (/<body\b[^>]*class=["'][^"']*\bpdf-compact-recovery\b/i.test(html)) {
+    return html;
+  }
   if (/<body\b[^>]*class=/i.test(html)) {
     return html.replace(/<body([^>]*)class=["']([^"']*)["']/i, '<body$1class="$2 pdf-compact-recovery"');
   }
@@ -53,17 +57,21 @@ async function renderHtmlOnPage(
 
   const renderPass = async (htmlContent: string) => {
     await page.setContent(htmlContent, { waitUntil: "load" });
-    const overflowChecks = await page.evaluate(() => {
+    const domChecks = await page.evaluate(() => {
       const pages = Array.from(document.querySelectorAll(".page"));
-      return pages.map((el, idx) => ({
+      const pageOverflow = pages.map((el, idx) => ({
         pageNumber: idx + 1,
         scrollHeight: el.scrollHeight,
         clientHeight: el.clientHeight,
         overflows: el.scrollHeight > el.clientHeight + 2,
       }));
+      const brokenImages = Array.from(document.querySelectorAll("img"))
+        .filter((img) => !img.complete || img.naturalWidth === 0)
+        .map((img) => img.getAttribute("alt") || img.getAttribute("src")?.slice(0, 40) || "image");
+      return { pageOverflow, brokenImages };
     });
     const warnings: string[] = [];
-    for (const chk of overflowChecks) {
+    for (const chk of domChecks.pageOverflow) {
       if (chk.overflows) {
         warnings.push(
           `Page ${chk.pageNumber} overflowed: scrollHeight=${chk.scrollHeight} > clientHeight=${chk.clientHeight}`,
@@ -79,7 +87,7 @@ async function renderHtmlOnPage(
     if (params.expectedPages !== undefined && pageCount !== params.expectedPages) {
       warnings.push(`Expected ${params.expectedPages}-page PDF, got ${pageCount} pages`);
     }
-    return { pdfBuffer, pageCount, warnings };
+    return { pdfBuffer, pageCount, warnings, brokenImages: domChecks.brokenImages };
   };
 
   let finalHtml = params.html;
@@ -89,7 +97,14 @@ async function renderHtmlOnPage(
   if (pass.warnings.length > 0 && /<body\b/i.test(params.html)) {
     const compactHtml = injectCompactRecoveryClass(params.html);
     const pass2 = await renderPass(compactHtml);
-    if (pass2.warnings.length < pass.warnings.length) {
+    const fixedPageCount =
+      params.expectedPages !== undefined &&
+      pass2.pageCount === params.expectedPages &&
+      pass.pageCount !== params.expectedPages;
+    if (
+      pass2.warnings.length < pass.warnings.length ||
+      (pass2.warnings.length === pass.warnings.length && fixedPageCount)
+    ) {
       finalHtml = compactHtml;
       pass = pass2;
       recoveredOverflow = pass2.warnings.length === 0;
@@ -104,6 +119,7 @@ async function renderHtmlOnPage(
     htmlPath: params.htmlPath,
     pageCount: pass.pageCount,
     overflowWarnings: pass.warnings,
+    ...(pass.brokenImages.length > 0 ? { brokenImages: pass.brokenImages } : {}),
     fileSizeBytes: pass.pdfBuffer.byteLength,
     ...(recoveredOverflow ? { recoveredOverflow: true } : {}),
   };

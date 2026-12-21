@@ -1,4 +1,4 @@
-import { fetchWithTimeout } from "../utils/http.js";
+import { resolveMxOverDoh } from "../utils/edge-fetch.js";
 import {
   DISPOSABLE_EMAIL_DOMAINS,
   discoverContactsFromHtml,
@@ -11,9 +11,11 @@ import {
 export {
   classifyEmailType,
   discoverContactsFromHtml,
+  extractPhonesFromHtml,
   type ContactEmailType,
   type ContactVerificationStatus,
   type DiscoveredContact,
+  type ExtractedPhoneInfo,
 } from "./contact-parser.js";
 
 export interface EmailVerifierAdapter {
@@ -29,10 +31,12 @@ const PRIORITY_RANK: Record<ContactEmailType, number> = {
 
 /**
  * Safe $0 verification: RFC syntax + disposable domain filter + Cloudflare DoH MX lookup.
+ * Edge-safe (uses `resolveMxOverDoh` with zero `node:fs`/`cache.ts` imports).
  * Never performs raw port-25 SMTP probing.
  */
 export async function verifyEmailSyntaxAndMx(
   rawEmail: string,
+  options: { timeoutMs?: number; fetchFn?: typeof fetch } = {},
 ): Promise<{ status: ContactVerificationStatus; provider: string; reason?: string }> {
   const email = rawEmail.trim().toLowerCase();
   if (!EMAIL_SYNTAX_RE.test(email)) {
@@ -43,29 +47,25 @@ export async function verifyEmailSyntaxAndMx(
     return { status: "invalid", provider: "disposable_list", reason: "Disposable email domain" };
   }
 
-  try {
-    const res = await fetchWithTimeout(
-      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=MX`,
-      { headers: { Accept: "application/dns-json" } },
-      6_000,
-    );
-    if (!res.ok) {
-      return { status: "unverified", provider: "dns_doh_mx", reason: `DoH HTTP ${res.status}` };
-    }
-    const json = (await res.json()) as { Status?: number; Answer?: Array<{ data?: string }> };
-    if (json.Status === 3 || !json.Answer || json.Answer.length === 0) {
-      return { status: "invalid", provider: "dns_doh_mx", reason: "No MX records found" };
-    }
-    return { status: "syntax_mx_ok", provider: "dns_doh_mx" };
-  } catch {
-    return { status: "unverified", provider: "dns_doh_mx", reason: "DoH lookup failed" };
+  const mx = await resolveMxOverDoh(domain, {
+    timeoutMs: options.timeoutMs ?? 6_000,
+    fetchFn: options.fetchFn,
+  });
+
+  if (!mx.ok) {
+    return { status: "unverified", provider: "dns_doh_mx", reason: mx.reason ?? "DoH lookup failed" };
   }
+  if (!mx.hasMx) {
+    return { status: "invalid", provider: "dns_doh_mx", reason: mx.reason ?? "No MX records found" };
+  }
+  return { status: "syntax_mx_ok", provider: "dns_doh_mx" };
 }
 
 export async function discoverAndVerifyContacts(input: {
   domain: string;
   pages: Array<{ url: string; html: string }>;
   verifierAdapter?: EmailVerifierAdapter;
+  fetchFn?: typeof fetch;
 }): Promise<DiscoveredContact[]> {
   const deduped = new Map<string, DiscoveredContact>();
   for (const p of input.pages) {
@@ -87,7 +87,9 @@ export async function discoverAndVerifyContacts(input: {
     const domain = contact.email.split("@")[1] ?? "";
     let check = mxCache.get(domain);
     if (!check) {
-      const mxRes = await verifyEmailSyntaxAndMx(contact.email);
+      const mxRes = await verifyEmailSyntaxAndMx(contact.email, {
+        fetchFn: input.fetchFn,
+      });
       check = { status: mxRes.status, provider: mxRes.provider };
       mxCache.set(domain, check);
     }

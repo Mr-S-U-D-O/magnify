@@ -1,9 +1,7 @@
 /**
- * URL normalization, eTLD+1 domain parsing (via `tldts`), and SSRF protection.
- * Rejects non-HTTP(S) schemes and private/loopback/link-local/metadata IP ranges
- * before any outbound `fetch()` or Playwright navigation occurs.
+ * URL normalization, eTLD+1 domain parsing (via `tldts`), and pure-JS SSRF protection.
+ * Zero `node:*` imports so Cloudflare Workers and Node.js share identical validation.
  */
-import net from "node:net";
 import { parse } from "tldts";
 import type { NormalizedTarget } from "../types/audit.js";
 
@@ -24,45 +22,172 @@ export class UnsafeUrlError extends Error {
   }
 }
 
-function isPrivateOrReservedIpv4(ip: string): boolean {
-  const parts = ip.split(".").map((p) => Number(p));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-    return true;
+const IPV4_PART_RE = /^(?:0|[1-9]\d{0,2})$/;
+const HEX_GROUP_RE = /^[0-9a-fA-F]{1,4}$/;
+
+/**
+ * Pure-JS strict IPv4 validator (rejects leading-zero octal forms like `0177.0.0.1`).
+ */
+export function isValidIpv4(ip: string): boolean {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return false;
+  for (const part of parts) {
+    if (!IPV4_PART_RE.test(part)) return false;
+    const n = Number(part);
+    if (n < 0 || n > 255) return false;
   }
-  const [a, b] = parts as [number, number, number, number];
+  return true;
+}
+
+function parseIpv4Octets(ip: string): [number, number, number, number] | null {
+  if (!isValidIpv4(ip)) return null;
+  const parts = ip.split(".").map((p) => Number(p));
+  return parts as [number, number, number, number];
+}
+
+/**
+ * Parses an IPv6 literal (with or without brackets, compressed `::`, or embedded IPv4)
+ * into its 8 canonical 16-bit hextets. Returns `null` if invalid.
+ */
+export function parseIpv6Hextets(rawIp: string): number[] | null {
+  const ip = rawIp.replace(/^\[|\]$/g, "").trim();
+  if (!ip || ip.includes("%")) return null;
+
+  const firstDouble = ip.indexOf("::");
+  if (firstDouble >= 0 && ip.indexOf("::", firstDouble + 2) >= 0) {
+    return null;
+  }
+
+  let leftGroups: string[];
+  let rightGroups: string[];
+
+  if (firstDouble === -1) {
+    leftGroups = ip.split(":");
+    rightGroups = [];
+  } else {
+    const leftStr = ip.slice(0, firstDouble);
+    const rightStr = ip.slice(firstDouble + 2);
+    leftGroups = leftStr ? leftStr.split(":") : [];
+    rightGroups = rightStr ? rightStr.split(":") : [];
+  }
+
+  const expandGroups = (groups: string[], allowEmbeddedIpv4: boolean): number[] | null => {
+    const out: number[] = [];
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i]!;
+      if (allowEmbeddedIpv4 && i === groups.length - 1 && g.includes(".")) {
+        const octets = parseIpv4Octets(g);
+        if (!octets) return null;
+        out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else {
+        if (!HEX_GROUP_RE.test(g)) return null;
+        out.push(Number.parseInt(g, 16));
+      }
+    }
+    return out;
+  };
+
+  const allowLeftIpv4 = firstDouble === -1;
+  const leftNums = expandGroups(leftGroups, allowLeftIpv4);
+  const rightNums = expandGroups(rightGroups, firstDouble !== -1);
+  if (!leftNums || !rightNums) return null;
+
+  const total = leftNums.length + rightNums.length;
+  if (firstDouble === -1) {
+    return total === 8 ? leftNums : null;
+  }
+
+  if (total >= 8) return null;
+  const zeros = new Array<number>(8 - total).fill(0);
+  return [...leftNums, ...zeros, ...rightNums];
+}
+
+export function isValidIpv6(rawIp: string): boolean {
+  return parseIpv6Hextets(rawIp) !== null;
+}
+
+/**
+ * Pure-JS replacement for `node:net`'s `net.isIP()`: returns `4`, `6`, or `0`.
+ */
+export function isIpAddress(host: string): 0 | 4 | 6 {
+  if (isValidIpv4(host)) return 4;
+  if (isValidIpv6(host)) return 6;
+  return 0;
+}
+
+export function isPrivateOrReservedIpv4(ip: string): boolean {
+  const octets = parseIpv4Octets(ip);
+  if (!octets) return true; // Fail closed on malformed IPv4
+  const [a, b] = octets;
   if (a === 0 || a === 10 || a === 127) return true; // 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8
   if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & cloud metadata
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
   if (a === 192 && b === 168) return true; // 192.168.0.0/16
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+  if (a >= 224) return true; // Multicast 224.0.0.0/4 & reserved/broadcast 240.0.0.0/4
   return false;
 }
 
-function isPrivateOrReservedIpv6(rawIp: string): boolean {
-  const ip = rawIp.replace(/^\[|\]$/g, "").toLowerCase();
-  if (ip === "::1" || ip === "::") return true;
-  if (ip.startsWith("fe80:") || ip.startsWith("fc") || ip.startsWith("fd")) return true;
-
-  // Handle IPv4-mapped IPv6 addresses (dotted ::ffff:127.0.0.1 or Node URL hex ::ffff:7f00:1)
-  if (ip.startsWith("::ffff:")) {
-    const mapped = ip.slice("::ffff:".length);
-    if (net.isIPv4(mapped)) return isPrivateOrReservedIpv4(mapped);
-    const hexParts = mapped.split(":");
-    if (hexParts.length === 2) {
-      const hi = Number.parseInt(hexParts[0]!, 16);
-      const lo = Number.parseInt(hexParts[1]!, 16);
-      if (Number.isInteger(hi) && Number.isInteger(lo)) {
-        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-        return isPrivateOrReservedIpv4(ipv4);
-      }
-    }
+export function isPrivateOrReservedIpv6(rawIp: string): boolean {
+  const stripped = rawIp.replace(/^\[|\]$/g, "").trim();
+  const zoneIdx = stripped.indexOf("%");
+  if (zoneIdx >= 0) {
+    return true; // Scoped IPv6 literals (e.g. fe80::1%eth0) are link-local/non-public
   }
+
+  const h = parseIpv6Hextets(stripped);
+  if (!h) return true; // Fail closed on malformed IPv6
+
+  // Unspecified ::
+  if (h.every((x) => x === 0)) return true;
+
+  // Loopback ::1
+  if (
+    h[0] === 0 &&
+    h[1] === 0 &&
+    h[2] === 0 &&
+    h[3] === 0 &&
+    h[4] === 0 &&
+    h[5] === 0 &&
+    h[6] === 0 &&
+    h[7] === 1
+  ) {
+    return true;
+  }
+
+  // Unique local fc00::/7 (fc00:: - fdff::) and link-local fe80::/10 (fe80:: - febf::)
+  if ((h[0]! & 0xfe00) === 0xfc00) return true;
+  if ((h[0]! & 0xffc0) === 0xfe80) return true;
+  if ((h[0]! & 0xff00) === 0xff00) return true; // Multicast ff00::/8
+
+  const mappedIpv4FromLastTwo = () => {
+    const hi = h[6]!;
+    const lo = h[7]!;
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  };
+
+  // IPv4-mapped ::ffff:0:0/96
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+    return isPrivateOrReservedIpv4(mappedIpv4FromLastTwo());
+  }
+
+  // IPv4-compatible ::/96
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return isPrivateOrReservedIpv4(mappedIpv4FromLastTwo());
+  }
+
+  // NAT64 well-known prefix 64:ff9b::/96
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return isPrivateOrReservedIpv4(mappedIpv4FromLastTwo());
+  }
+
   return false;
 }
 
 /**
- * Validates that a URL uses HTTP(S) and does not target localhost, private RFC-1918
- * networks, link-local / cloud metadata endpoints, or reserved IPv6 ranges.
+ * Validates that a URL uses HTTP(S) and does not target localhost, `.local`,
+ * private RFC-1918/CGNAT networks, link-local / cloud metadata endpoints, or
+ * reserved/mapped IPv6 ranges.
  */
 export function assertSafePublicUrl(rawUrl: string): URL {
   const trimmed = rawUrl.trim();
@@ -86,11 +211,17 @@ export function assertSafePublicUrl(rawUrl: string): URL {
     throw new UnsafeUrlError("URL hostname is empty.");
   }
 
-  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
+  const cleanHost = host.replace(/\.+$/, "");
+  if (
+    cleanHost === "localhost" ||
+    cleanHost.endsWith(".localhost") ||
+    cleanHost.endsWith(".local") ||
+    cleanHost === "metadata.google.internal"
+  ) {
     throw new UnsafeUrlError(`Blocked local/loopback hostname: "${host}"`);
   }
 
-  const ipVersion = net.isIP(host);
+  const ipVersion = isIpAddress(host);
   if (ipVersion === 4 && isPrivateOrReservedIpv4(host)) {
     throw new UnsafeUrlError(`Blocked private/reserved IPv4 address: "${host}"`);
   }
@@ -101,31 +232,40 @@ export function assertSafePublicUrl(rawUrl: string): URL {
   return parsed;
 }
 
+/**
+ * Resolves a redirect `Location` header relative to `baseUrl` and enforces SSRF safety.
+ */
+export function assertSafeRedirectTarget(location: string, baseUrl: string): URL {
+  let resolved: string;
+  try {
+    resolved = new URL(location, baseUrl).toString();
+  } catch {
+    throw new UnsafeUrlError(`Invalid redirect URL: "${location}"`);
+  }
+  return assertSafePublicUrl(resolved);
+}
+
 export type LookupAllFn = (
   hostname: string,
 ) => Promise<Array<{ address: string; family: number }>>;
 
-const nodeLookupAll: LookupAllFn = async (hostname) => {
-  const dns = await import("node:dns");
-  return dns.promises.lookup(hostname, { all: true, verbatim: true });
-};
-
-let defaultLookup: LookupAllFn = nodeLookupAll;
+let defaultLookup: LookupAllFn | null = null;
 
 /**
- * Overrides the DNS resolver used by `assertSafeResolvedUrl()` when no explicit
- * lookup is passed (tests, or a DoH resolver on runtimes without `node:dns`).
- * Pass `null` to restore the Node.js resolver.
+ * Registers or clears the default DNS resolver used by `assertSafeResolvedUrl()`
+ * when no explicit `lookupFn` is passed. Node.js registers `dns.promises.lookup`
+ * from `src/utils/http.ts`; Cloudflare Workers leaves this `null` so `url.ts`
+ * remains 100% free of `node:*` imports.
  */
 export function setDefaultDnsLookup(fn: LookupAllFn | null): void {
-  defaultLookup = fn ?? nodeLookupAll;
+  defaultLookup = fn;
 }
 
 /**
  * DNS-rebinding-safe variant of `assertSafePublicUrl()`: resolves every A/AAAA
- * record for the hostname and rejects the URL if ANY address is private,
- * loopback, link-local/metadata, CGNAT or IPv4-mapped private IPv6.
- * Unresolvable hostnames pass through (the request itself will fail).
+ * record for the hostname (when a lookup function is provided or registered) and
+ * rejects the URL if ANY address is private, loopback, link-local/metadata, CGNAT,
+ * or IPv4-mapped private IPv6. Unresolvable hostnames pass through cleanly.
  */
 export async function assertSafeResolvedUrl(
   rawUrl: string,
@@ -133,17 +273,20 @@ export async function assertSafeResolvedUrl(
 ): Promise<URL> {
   const parsed = assertSafePublicUrl(rawUrl);
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (net.isIP(host)) return parsed;
+  if (isIpAddress(host) !== 0) return parsed;
+
+  const resolver = lookupFn ?? defaultLookup;
+  if (!resolver) return parsed;
 
   let addresses: Array<{ address: string; family: number }>;
   try {
-    addresses = await (lookupFn ?? defaultLookup)(host);
+    addresses = await resolver(host);
   } catch {
     return parsed;
   }
 
   for (const { address } of addresses) {
-    const version = net.isIP(address);
+    const version = isIpAddress(address);
     if (
       (version === 4 && isPrivateOrReservedIpv4(address)) ||
       (version === 6 && isPrivateOrReservedIpv6(address))

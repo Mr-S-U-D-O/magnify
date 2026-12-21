@@ -12,6 +12,10 @@ const operatorEmail =
   "operator@localhost";
 
 const ports = await createLocalStoragePorts({ operatorEmail });
+const backfilledCount = await ports.audits.backfillFromOutputDir();
+if (backfilledCount > 0) {
+  console.log(`[Magnify] Synced ${backfilledCount} saved audit(s) from ./output/ into SQLite.`);
+}
 const app = createApp({
   ports,
   operatorEmail,

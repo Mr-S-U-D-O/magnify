@@ -17,13 +17,11 @@ import { computeV3HealthScore } from "../scoring/health-score.js";
 import { loadBrandingConfig, loadBrandingLogoDataUri } from "../config/branding.js";
 import { embedAuditVisualAssets } from "../pdf/asset-embedder.js";
 import {
-  renderAuditPdf,
   renderBriefPdf,
   renderDossierPdf,
   renderDualAuditPdfs,
   type PdfRenderResult,
 } from "../pdf/renderer.js";
-import { renderAuditHtml } from "../pdf/template.js";
 import { prepareSerpCandidatePool } from "../serp/competitor-finder.js";
 import {
   buildProspectProfile,
@@ -44,12 +42,8 @@ import {
   buildDeterministicNarrative,
 } from "../synthesis/fallback-compiler.js";
 import { compileDualReportNarrative, compileReportNarrative } from "../synthesis/gemini-compiler.js";
-import {
-  applyDualTextGuardAndAntiHallucination,
-  truncateAtWordBoundary,
-} from "../synthesis/text-guard.js";
+import { applyDualTextGuardAndAntiHallucination } from "../synthesis/text-guard.js";
 import type {
-  ActionableFix,
   ClientDualNarrative,
   CompiledReportNarrative,
   VerifiedEvidenceBundle,
@@ -150,8 +144,22 @@ export interface FullAuditReport {
 
 const ENTITY_SCHEMAS = new Set(["LocalBusiness", "Organization", "ProfessionalService"]);
 
-function naDisplay(status: ModuleStatus): string {
-  return status === "ok" ? "N/A" : `N/A (${status})`;
+function naDisplay(status: ModuleStatus, kind?: "opr"): string {
+  if (status === "ok") return "N/A";
+  if (status === "insufficient_data") return kind === "opr" ? "Unranked" : "Low data";
+  if (status === "skipped") return "Skipped";
+  if (status === "blocked") return "Blocked";
+  if (status === "timeout") return "Timed out";
+  return "Unavailable";
+}
+
+function formatDmarcLabel(val: string | null | undefined, fallbackStatus: ModuleStatus): string {
+  if (!val) return naDisplay(fallbackStatus);
+  if (val === "enforced") return "Enforced";
+  if (val === "monitoring_only") return "Monitor";
+  if (val === "missing") return "Missing";
+  if (val === "invalid") return "Invalid";
+  return val;
 }
 
 function buildMatrixRowForBundle(
@@ -181,7 +189,7 @@ function buildMatrixRowForBundle(
     },
     openPageRank: {
       value: b.openPageRank ? b.openPageRank.pageRankDecimal : null,
-      display: b.openPageRank ? b.openPageRank.pageRankDecimal.toFixed(1) : naDisplay(oprStatus),
+      display: b.openPageRank ? b.openPageRank.pageRankDecimal.toFixed(1) : naDisplay(oprStatus, "opr"),
       status: b.openPageRank ? "ok" : oprStatus,
     },
     referringDomains: b.openPageRank?.referringDomains ?? null,
@@ -193,7 +201,10 @@ function buildMatrixRowForBundle(
     },
     dmarcStatus: {
       value: dns.status === "ok" && dns.data ? dns.data.dmarcStatus : null,
-      display: dns.status === "ok" && dns.data ? dns.data.dmarcStatus : naDisplay(dns.status),
+      display:
+        dns.status === "ok" && dns.data
+          ? formatDmarcLabel(dns.data.dmarcStatus, dns.status)
+          : naDisplay(dns.status),
       status: dns.status,
     },
     cms: {
@@ -266,11 +277,16 @@ export async function runStage4SynthesisAndPdf(
 
     const bundle = packVerifiedEvidence(effectiveReport);
     const needLegacyAi = Boolean(options.pdfOut) && !options.noAi;
-    const [{ narrative, warnings }, dualRes] = await Promise.all([
+    const [legacyRes, dualRes] = await Promise.all([
       compileReportNarrative(bundle, { noAi: !needLegacyAi }),
       compileDualReportNarrative(bundle, { noAi: Boolean(options.noAi) }),
     ]);
-    warnings.push(...dualRes.warnings);
+    const narrative = legacyRes.narrative;
+    // Only surface legacy V2 narrative warnings when legacy single-PDF mode was explicitly requested;
+    // filter internal "Cleaned AI slop in ..." auto-fix logs so operator Review Notices stay clean & actionable.
+    const warnings = (needLegacyAi ? [...legacyRes.warnings, ...dualRes.warnings] : [...dualRes.warnings]).filter(
+      (w) => !w.startsWith("Cleaned AI slop in "),
+    );
 
     const mode = options.noPdf ? "none" : (options.pdfMode ?? "both");
     let pdf: PdfRenderResult | undefined;
@@ -338,8 +354,16 @@ export async function runStage4SynthesisAndPdf(
       if (options.pdfOut) {
         const pdfPath = path.resolve(process.cwd(), options.pdfOut);
         const htmlPath = pdfPath.replace(/\.pdf$/i, ".html");
-        const html = renderAuditHtml({ report: effectiveReport, bundle, narrative });
-        pdf = await renderAuditPdf({ html, pdfPath, htmlPath, expectedPages: 2 });
+        pdf = await renderBriefPdf({
+          report: effectiveReport,
+          bundle,
+          dual: dualRes.narrative,
+          branding,
+          logoDataUri,
+          assets,
+          pdfPath,
+          htmlPath,
+        });
         if (pdf.overflowWarnings.length > 0) warnings.push(...pdf.overflowWarnings);
       }
     }
@@ -352,110 +376,6 @@ export async function runStage4SynthesisAndPdf(
       ...(pdf ? { pdf } : {}),
       ...(pdfArtifacts.brief || pdfArtifacts.dossier ? { pdfArtifacts } : {}),
     };
-  } finally {
-    if (!options.keepBrowserOpen) {
-      await closeBrowser();
-    }
-  }
-}
-
-/**
- * ADR-012: Inline Narrative Edit + Instant PDF Recompile (~1–2s).
- * Enforces character limits cleanly at word boundaries without re-running Gemini or Stage 1–3.
- */
-export async function updateNarrativeAndRecompilePdf(
-  report: FullAuditReport,
-  patch: Partial<Pick<
-    CompiledReportNarrative,
-    "headline" | "executiveVerdict" | "biggestCompetitiveGap" | "quickSummaryBullets" | "priorityFixes"
-  >>,
-  options: { pdfOut?: string; keepBrowserOpen?: boolean } = {},
-): Promise<{
-  updatedReport: FullAuditReport;
-  trimmedFields: string[];
-  pdf: PdfRenderResult;
-}> {
-  const bundle = report.stage4?.bundle ?? packVerifiedEvidence(report);
-  const current = report.stage4?.narrative ?? buildDeterministicNarrative(bundle);
-  const trimmedFields: string[] = [];
-
-  const checkTrim = (label: string, raw: string, limit: number): string => {
-    const cleaned = raw.replace(/\s+/g, " ").trim();
-    if (cleaned.length > limit) trimmedFields.push(`${label} (${cleaned.length}/${limit})`);
-    return truncateAtWordBoundary(cleaned, limit);
-  };
-
-  const headline =
-    patch.headline !== undefined ? checkTrim("headline", patch.headline, 78) : current.headline;
-  const executiveVerdict =
-    patch.executiveVerdict !== undefined
-      ? checkTrim("executiveVerdict", patch.executiveVerdict, 250)
-      : current.executiveVerdict;
-  const biggestCompetitiveGap =
-    patch.biggestCompetitiveGap !== undefined
-      ? checkTrim("biggestCompetitiveGap", patch.biggestCompetitiveGap, 165)
-      : current.biggestCompetitiveGap;
-
-  const quickSummaryBullets =
-    patch.quickSummaryBullets !== undefined
-      ? patch.quickSummaryBullets
-          .slice(0, 3)
-          .map((b, idx) => checkTrim(`quickSummaryBullets[${idx}]`, b, 95))
-      : current.quickSummaryBullets;
-
-  const priorityFixes: ActionableFix[] =
-    patch.priorityFixes !== undefined
-      ? patch.priorityFixes.slice(0, 4).map((f, idx) => ({
-          ...f,
-          effort: checkTrim(`fix[${idx}].effort`, f.effort, 20),
-          title: checkTrim(`fix[${idx}].title`, f.title, 68),
-          verifiedEvidence: checkTrim(`fix[${idx}].verifiedEvidence`, f.verifiedEvidence, 155),
-          businessImpact: checkTrim(`fix[${idx}].businessImpact`, f.businessImpact, 135),
-          steps: f.steps
-            .slice(0, 3)
-            .map((s, sIdx) => checkTrim(`fix[${idx}].steps[${sIdx}]`, s, 125)),
-          ...(f.copyPasteSnippet
-            ? { copyPasteSnippet: f.copyPasteSnippet.slice(0, 190) }
-            : {}),
-        }))
-      : current.priorityFixes;
-
-  const narrative: CompiledReportNarrative = {
-    ...current,
-    headline,
-    executiveVerdict,
-    biggestCompetitiveGap,
-    quickSummaryBullets,
-    priorityFixes,
-  };
-
-  const domain = report.stage1.target.registrableDomain;
-  const pdfPath = options.pdfOut
-    ? path.resolve(process.cwd(), options.pdfOut)
-    : path.resolve(process.cwd(), "output", `${domain}-audit.pdf`);
-  const htmlPath = pdfPath.replace(/\.pdf$/i, ".html");
-
-  try {
-    const html = renderAuditHtml({ report, bundle, narrative });
-    const pdf = await renderAuditPdf({ html, pdfPath, htmlPath });
-
-    const warnings = [...(report.stage4?.warnings ?? []).filter((w) => !w.startsWith("Page "))];
-    if (pdf.overflowWarnings.length > 0) {
-      warnings.push(...pdf.overflowWarnings);
-    }
-
-    const updatedReport: FullAuditReport = {
-      ...report,
-      schemaVersion: "3.0.0",
-      stage4: {
-        bundle,
-        narrative,
-        warnings,
-        pdf,
-      },
-    };
-
-    return { updatedReport, trimmedFields, pdf };
   } finally {
     if (!options.keepBrowserOpen) {
       await closeBrowser();

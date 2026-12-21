@@ -9,10 +9,18 @@ export interface WorkerEnv {
   GOOGLE_OAUTH_CLIENT_ID?: string;
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
   GOOGLE_PAGESPEED_API_KEY?: string;
+  PAGESPEED_API_KEY?: string;
+  OPEN_PAGERANK_API_KEY?: string;
+  BRIGHTDATA_API_KEY?: string;
+  BRIGHTDATA_SERP_ZONE?: string;
+  SERPER_API_KEY?: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
   TOKEN_ENCRYPTION_KEY?: string;
   GH_DISPATCH_PAT?: string;
   GH_REPO_OWNER?: string;
   GH_REPO_NAME?: string;
+  GH_BRANCH?: string;
   TALLY_QUALIFY_FORM_URL?: string;
   TALLY_API_KEY?: string;
   APP_BASE_URL?: string;

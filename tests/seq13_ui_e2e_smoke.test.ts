@@ -311,12 +311,12 @@ describe("Seq13 — Complete Anti-Slop SPA & Playwright UI E2E Smoke", () => {
     await page.goto(`${baseUrl}/#/sheet`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#app-view");
 
-    // 1. Check 5 primary nav links exist and retired routes are absent
-    for (const nav of ["sheet", "outreach", "inbox", "pipeline", "settings"]) {
+    // 1. Check 3 primary nav links exist and retired routes are absent
+    for (const nav of ["sheet", "outreach", "settings"]) {
       const el = await page.$(`[data-nav="${nav}"]`);
       expect(el, `Missing nav link for ${nav}`).not.toBeNull();
     }
-    for (const removed of ["intake", "dashboard"]) {
+    for (const removed of ["intake", "dashboard", "inbox", "pipeline"]) {
       const el = await page.$(`[data-nav="${removed}"]`);
       expect(el, `Retired nav link ${removed} should be removed`).toBeNull();
     }
@@ -360,54 +360,55 @@ describe("Seq13 — Complete Anti-Slop SPA & Playwright UI E2E Smoke", () => {
     await page.click("#btn-intake-hide");
     expect(await page.isHidden("#intake-panel")).toBe(true);
 
-    // 3. U6 & U7: Visit #/audits/smileclinic.co.za and inspect all 7 tabs including Tab 7 Outreach Prep
+    // 3. Visit #/audits/smileclinic.co.za and verify 3 deliverable-focused tabs (2-Page Dossier, Microsite 8-Page, Raw Signals)
     await page.goto(`${baseUrl}/#/audits/smileclinic.co.za`);
     await page.waitForSelector(".ws-tabs");
-    for (const tab of ["overview", "visuals", "brand", "competitors", "edit", "proof", "outreach_prep"]) {
-      await page.click(`[data-ws-tab="${tab}"]`);
-      await page.waitForSelector("#ws-tab-host");
+    expect(await page.$("#wf-status")).toBeNull();
+    for (const retiredTab of ["overview", "visuals", "brand", "competitors", "edit", "proof", "outreach_prep"]) {
+      expect(await page.$(`[data-ws-tab="${retiredTab}"]`)).toBeNull();
     }
-    await page.waitForSelector("#prep-icp-host");
-    await page.waitForSelector("#prep-contacts-host");
-    await page.waitForSelector("#prep-fixpack-host");
-    await page.waitForSelector("#prep-enroll-host");
-    await page.waitForSelector("#btn-approve-review-gate");
+    expect(await page.locator("[data-ws-tab]").count()).toBe(3);
+
+    // Tab 1: 2-Page Dossier
+    await page.click('[data-ws-tab="brief"]');
+    await page.waitForSelector("#details-edit-brief");
+
+    // Tab 2: Microsite (8-Page) — live by default with 1-click Copy Link & Unpublish/Publish toggle
+    await page.click('[data-ws-tab="microsite"]');
+    await page.waitForSelector("#btn-copy-microsite-url");
+    await page.waitForSelector("#btn-toggle-microsite");
+    expect(await page.textContent("#btn-toggle-microsite")).toContain("Unpublish");
+    await page.click("#btn-toggle-microsite");
+    await page.waitForSelector("#btn-publish-inline");
+    await page.click("#btn-publish-inline");
+    await page.waitForSelector("#microsite-iframe");
+
+    // Tab 3: Raw Signals — 5 collapsible <details> sections
+    await page.click('[data-ws-tab="signals"]');
+    expect(await page.locator("details.ws-collapse").count()).toBe(5);
     const swapDlg = await page.$("#dlg-swap-competitor");
     expect(swapDlg).not.toBeNull();
 
-    // 4. U8: Visit #/outreach and verify Queue, Campaigns & 16-Var Template Studio
+    // 4. Visit #/outreach and verify unified 3-tab plain-English Outreach (Drafts, Replies, Email copy)
     await page.goto(`${baseUrl}/#/outreach`);
+    await page.waitForSelector("#outreach-tabs");
+    expect(await page.locator("[data-outreach-tab]").count()).toBe(3);
+    expect(await page.$(".kanban-board")).toBeNull();
+    expect(await page.$(".kpi-card-v4")).toBeNull();
+    await page.click('[data-outreach-tab="replies"]');
+    await page.waitForSelector("#outreach-tab-host");
+    await page.click('[data-outreach-tab="copy"]');
     await page.waitForSelector("#frm-template");
-    const varPillCount = await page.locator("[data-insert-var]").count();
-    expect(varPillCount).toBe(16);
     await page.fill("#tpl-body", "Amazing transformative solution!");
     const linterText = await page.textContent("#tpl-linter-out");
     expect(linterText).toContain("transformative");
 
-    // 5. U9: Visit #/inbox and verify Notifications strip & 4 segmented feeds
-    await page.goto(`${baseUrl}/#/inbox`);
-    await page.waitForSelector("#inbox-tabs");
-    await page.waitForSelector(".notif-strip");
-    for (const tab of ["drafts", "replies", "intent", "bounces"]) {
-      await page.click(`[data-inbox-tab="${tab}"]`);
-      await page.waitForSelector("#inbox-feed-host");
-    }
-
-    // 6. U10: Visit #/pipeline and verify 4 Kanban columns, 11 KPI cards, single #dlg-reset-kpis & + New Deal modal
-    await page.goto(`${baseUrl}/#/pipeline`);
-    await page.waitForSelector(".kanban-board");
-    expect(await page.locator(".kanban-col").count()).toBe(4);
-    expect(await page.locator(".kpi-card-v4").count()).toBe(11);
-    expect(await page.locator("#dlg-reset-kpis").count()).toBe(1);
-    await page.click("#btn-new-deal-open");
-    await page.waitForSelector("#dlg-new-deal[open]");
-    await page.click("#btn-nd-cancel");
-
-    // 7. U11: Visit #/settings and verify Operator Defaults form + Suppression CRUD
+    // 5. Visit #/settings and verify compact Personal Setup + Gmail + Do-Not-Email (no Agency Branding Studio)
     await page.goto(`${baseUrl}/#/settings`);
     await page.waitForSelector("#operator-profile-card");
     await page.waitForSelector("#gmail-oauth-card");
     await page.waitForSelector("#suppression-panel");
+    expect(await page.$("#frm-branding")).toBeNull();
 
     await page.fill("#op-postal", "123 Rivonia Rd, Sandton, 2196");
     await page.click("#btn-op-save");

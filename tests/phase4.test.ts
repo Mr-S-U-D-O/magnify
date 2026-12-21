@@ -342,27 +342,26 @@ describe("Phase 4 Hono Review-Gate API", () => {
     const travRes = await app.request("/api/audits/..%5Csecret");
     expect(travRes.status).toBe(400);
 
-    // 4. PATCH narrative -> char-limit enforcement + 2-page PDF recompile
+    // 4. PATCH dual-narrative -> char-limit enforcement + 2-page & 8-page PDF recompile
     const longHeadline =
       "sample.co.za: 3.8s Mobile Load & Missing DMARC Holding Back Local Search Visibility Extra Words Beyond Budget";
-    const patchRes = await app.request("/api/audits/sample.co.za/narrative", {
+    const patchRes = await app.request("/api/audits/sample.co.za/dual-narrative", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ headline: longHeadline }),
+      body: JSON.stringify({ brief: { coverHeadline: longHeadline } }),
     });
     expect(patchRes.status).toBe(200);
     const patchJson = (await patchRes.json()) as {
       ok: boolean;
-      pageCount: number;
-      overflowWarnings: string[];
-      trimmedFields: string[];
+      pdfArtifacts: { brief: { pageCount: number; overflowWarnings: string[] } };
+      dualNarrative: { brief: { coverHeadline: string } };
       report: FullAuditReport;
     };
     expect(patchJson.ok).toBe(true);
-    expect(patchJson.pageCount).toBe(2);
-    expect(patchJson.overflowWarnings).toEqual([]);
-    expect(patchJson.trimmedFields[0]).toContain("headline");
-    expect(patchJson.report.stage4?.narrative.headline.length).toBeLessThanOrEqual(78);
+    expect(patchJson.pdfArtifacts.brief.pageCount).toBe(2);
+    expect(patchJson.pdfArtifacts.brief.overflowWarnings).toEqual([]);
+    expect(patchJson.dualNarrative.brief.coverHeadline.length).toBeLessThanOrEqual(96);
+    expect(patchJson.report.stage4?.dualNarrative?.brief.coverHeadline.length).toBeLessThanOrEqual(96);
 
     // 5. Blocklist API + CSV Parser API
     const postBl = await app.request("/api/blocklist", {

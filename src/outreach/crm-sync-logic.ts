@@ -149,11 +149,12 @@ function resolveAppBaseUrl(explicitBaseUrl?: string): string {
 }
 
 export function buildAiCrmFields(report: FullAuditReportLike): AiCrmFields {
+  const mods = (report.stage1?.modules ?? {}) as Partial<FullAuditReportLike["stage1"]["modules"]>;
   const topComp = report.stage3?.matrix?.find((r) => r.role === "competitor")?.domain ?? null;
   const dualBrief = report.stage4?.dualNarrative?.brief;
   const missingPages = report.stage3?.pageGapDiff?.gaps?.length ?? 0;
   const compRow = report.stage3?.matrix?.find((r) => r.role === "competitor");
-  const prospectPsi = report.stage1.modules.pagespeed?.data?.mobile?.scores?.performance ?? null;
+  const prospectPsi = mods.pagespeed?.data?.mobile?.scores?.performance ?? null;
   const compPsi = compRow?.mobilePerformance?.value ?? null;
 
   const topCompGapParts: string[] = [];
@@ -171,9 +172,9 @@ export function buildAiCrmFields(report: FullAuditReportLike): AiCrmFields {
   }
 
   const googleRank = report.stage2?.selection?.prospectRanks?.googleRank ?? null;
-  const socialCount = (report.stage1.modules.socialActivity?.data?.channels ?? []).length;
-  const dmarcStatus = report.stage1.modules.dnsHygiene?.data?.dmarcStatus ?? null;
-  const mobilePerf = report.stage1.modules.pagespeed?.data?.mobile?.scores?.performance ?? null;
+  const socialCount = (mods.socialActivity?.data?.channels ?? []).length;
+  const dmarcStatus = mods.dnsHygiene?.data?.dmarcStatus ?? null;
+  const mobilePerf = mods.pagespeed?.data?.mobile?.scores?.performance ?? null;
   const visParts: string[] = [];
   visParts.push(googleRank != null ? `Google #${googleRank}` : "Not in top Google SERP");
   if (mobilePerf != null) visParts.push(`Mobile PSI ${mobilePerf}`);
@@ -181,7 +182,7 @@ export function buildAiCrmFields(report: FullAuditReportLike): AiCrmFields {
   if (dmarcStatus && dmarcStatus !== "enforced") visParts.push(`DMARC ${dmarcStatus}`);
 
   const topFixes = (dualBrief?.topThreeFixes ?? []).map((f) => f.title).filter(Boolean);
-  const moduleValues = Object.values(report.stage1.modules ?? {}) as Array<{ status?: string }>;
+  const moduleValues = Object.values(mods) as Array<{ status?: string }>;
   const okModules = moduleValues.filter((m) => m?.status === "ok").length;
   const totalModules = Math.max(1, moduleValues.length);
   const rawPct = Math.round((okModules / totalModules) * 100);
@@ -216,25 +217,26 @@ export function buildFullAuditEvidenceSummary(
   existingSummary: Record<string, unknown> = {},
   existingCrm: CrmOutreachState = { emailStatus: "not_drafted" },
 ): Record<string, unknown> {
+  const mods = (report.stage1?.modules ?? {}) as Partial<FullAuditReportLike["stage1"]["modules"]>;
   const companyName =
     report.stage4?.bundle?.v3?.clientDisplayName ??
-    report.stage1.modules.uxCroBrand?.data?.brandProfile?.businessName ??
+    mods.uxCroBrand?.data?.brandProfile?.businessName ??
     report.stage1.target.registrableDomain;
   const dualBrief = report.stage4?.dualNarrative?.brief;
   const dualDossier = report.stage4?.dualNarrative?.dossier;
   const aiCrmFields = buildAiCrmFields(report);
-  const br = report.stage1.modules.browserRecon?.data;
-  const dns = report.stage1.modules.dnsHygiene?.data;
-  const mdn = report.stage1.modules.mdnObservatory?.data;
-  const psiMob = report.stage1.modules.pagespeed?.data?.mobile;
-  const psiDesk = report.stage1.modules.pagespeed?.data?.desktop;
-  const crux = report.stage1.modules.crux?.data;
-  const siteAi = report.stage1.modules.sitemapAiReadiness?.data;
-  const crawl = report.stage1.modules.multiPageCrawl?.data;
-  const ux = report.stage1.modules.uxCroBrand?.data;
-  const soc = report.stage1.modules.socialActivity?.data;
-  const ads = report.stage1.modules.paidAdSignals?.data;
-  const wb = report.stage1.modules.waybackHistory?.data;
+  const br = mods.browserRecon?.data;
+  const dns = mods.dnsHygiene?.data;
+  const mdn = mods.mdnObservatory?.data;
+  const psiMob = mods.pagespeed?.data?.mobile;
+  const psiDesk = mods.pagespeed?.data?.desktop;
+  const crux = mods.crux?.data;
+  const siteAi = mods.sitemapAiReadiness?.data;
+  const crawl = mods.multiPageCrawl?.data;
+  const ux = mods.uxCroBrand?.data;
+  const soc = mods.socialActivity?.data;
+  const ads = mods.paidAdSignals?.data;
+  const wb = mods.waybackHistory?.data;
   const brandRep = report.stage2?.brandReputation?.data;
   const gbpPhone = brandRep?.prospectGbp?.phone ?? null;
   const existingPhone =
@@ -372,13 +374,13 @@ export function buildFullAuditEvidenceSummary(
       steps: f.steps,
     })),
     phone: gbpPhone ?? existingPhone,
-    socialLinks: (report.stage1.modules.socialActivity?.data?.channels ?? [])
+    socialLinks: (mods.socialActivity?.data?.channels ?? [])
       .map((ch) => ch.url)
       .filter((u): u is string => Boolean(u)),
     commercialPaths: (br?.navLinks ?? []).map((n) => n.path).filter(Boolean),
     primaryOfferingSummary:
       dualBrief?.brandSnapshot ??
-      report.stage1.modules.uxCroBrand?.data?.brandProfile?.primaryOfferingSummary ??
+      mods.uxCroBrand?.data?.brandProfile?.primaryOfferingSummary ??
       null,
     title: br?.title ?? null,
     currentTitle: br?.title ?? null,
@@ -387,8 +389,8 @@ export function buildFullAuditEvidenceSummary(
     topFinding1:
       dualBrief?.topThreeFixes?.[0]?.title ?? report.decisionEngine?.primaryOutreachHook ?? null,
     topFindingEvidence: dualBrief?.topThreeFixes?.[0]?.whatWeFound ?? null,
-    mobileLcpSeconds: report.stage1.modules.pagespeed?.data?.mobile?.vitals?.lcpMs
-      ? Math.round((report.stage1.modules.pagespeed.data.mobile.vitals.lcpMs / 1000) * 10) / 10
+    mobileLcpSeconds: mods.pagespeed?.data?.mobile?.vitals?.lcpMs
+      ? Math.round((mods.pagespeed.data.mobile.vitals.lcpMs / 1000) * 10) / 10
       : null,
     missingPagesCount: report.stage3?.pageGapDiff?.gaps?.length ?? 0,
     dmarcStatus: dns?.dmarcStatus ?? null,
@@ -397,8 +399,8 @@ export function buildFullAuditEvidenceSummary(
     competitorMatrix: report.stage3?.matrix ?? null,
     missingMoneyPages: report.stage3?.pageGapDiff?.gaps ?? null,
     v3ScoreBreakdown:
-      report.v3HealthScore?.pillarScores ?? report.stage1.v3HealthScore?.pillarScores ?? null,
-    visualAnnotations: report.stage1.modules.visualCapture?.data?.annotations ?? [],
+      report.v3HealthScore?.pillarScores ?? report.stage1?.v3HealthScore?.pillarScores ?? null,
+    visualAnnotations: mods.visualCapture?.data?.annotations ?? [],
     outreachSnippets: report.stage4?.bundle?.v3?.outreachSnippets ?? null,
     crmOutreach: existingCrm,
   };

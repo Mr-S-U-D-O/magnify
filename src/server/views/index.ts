@@ -1,11 +1,10 @@
 /**
  * Composes the self-contained Magnify SPA dashboard HTML from modular
  * `styles.ts`, `layout.ts`, `client-audit-tabs.ts`, `client-outreach.ts`,
- * `client-inbox-pipeline.ts`, `client-sheet.ts`, and `client-app.ts` files.
+ * `client-sheet.ts`, and `client-app.ts` files.
  */
 import { DASHBOARD_CLIENT_JS } from "./client-app.js";
 import { DASHBOARD_AUDIT_TABS_JS } from "./client-audit-tabs.js";
-import { DASHBOARD_INBOX_PIPELINE_JS } from "./client-inbox-pipeline.js";
 import { DASHBOARD_OUTREACH_JS } from "./client-outreach.js";
 import { DASHBOARD_SHEET_JS } from "./client-sheet.js";
 import { DASHBOARD_LAYOUT_HTML } from "./layout.js";
@@ -17,17 +16,19 @@ const CLIENT_CORE_JS = `
   let auditsCache = [];
   let systemStatus = null;
   let activeAudit = null;
-  let activeWorkspaceTab = 'overview';
+  let activeWorkspaceTab = 'brief';
   let currentZoom = 1;
   let pendingDeleteId = null;
 
-  const OUTREACH_VARS_16 = [
+  const OUTREACH_VARS_CORE = [
+    'first_name', 'company_name', 'domain', 'top_finding_1', 'lead_magnet_url', 'booking_link',
+  ];
+  const ALLOWED_VAR_SET = new Set([
     'first_name', 'company_name', 'domain', 'health_score',
     'archetype_label', 'top_finding_1', 'top_finding_evidence', 'top_competitor',
     'mobile_lcp', 'missing_pages_count', 'dmarc_status', 'revenue_leak_summary',
     'quick_win_fix', 'lead_magnet_url', 'booking_link', 'unsubscribe_url',
-  ];
-  const ALLOWED_VAR_SET = new Set(OUTREACH_VARS_16);
+  ]);
   const BANNED_SLOP_WORDS = [
     'elevate', 'unlock', 'supercharge', 'seamless', 'leverage', 'robust',
     'comprehensive', 'bolster', 'transformative', 'game-changing', 'revolutionize',
@@ -189,7 +190,7 @@ export function renderDashboardHtml(): string {
 </head>
 <body>
 ${DASHBOARD_LAYOUT_HTML}
-<script>${CLIENT_CORE_JS}\n${DASHBOARD_AUDIT_TABS_JS}\n${DASHBOARD_OUTREACH_JS}\n${DASHBOARD_INBOX_PIPELINE_JS}\n${DASHBOARD_SHEET_JS}\n${DASHBOARD_CLIENT_JS}</script>
+<script>${CLIENT_CORE_JS}\n${DASHBOARD_AUDIT_TABS_JS}\n${DASHBOARD_OUTREACH_JS}\n${DASHBOARD_SHEET_JS}\n${DASHBOARD_CLIENT_JS}</script>
 </body>
 </html>`;
 }

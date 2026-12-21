@@ -147,7 +147,7 @@ describe("Seq05 — 0001_init.sql Schema & LocalSqliteAdapter", () => {
 });
 
 describe("Seq05 — Lead Lifecycle State Machine & Guards", () => {
-  it("blocks audited -> ready_for_outreach when unreviewed, lacking contacts, or suppressed", async () => {
+  it("auto-publishes microsite on completed audit and blocks ready_for_outreach when lacking contacts or suppressed", async () => {
     const ports = await createLocalStoragePorts({ dbPath: ":memory:" });
     const op = await ports.operators.ensureDefaultOperator("ops@agency.test");
     const lead = await ports.leads.upsertByDomain(op.id, {
@@ -164,16 +164,13 @@ describe("Seq05 — Lead Lifecycle State Machine & Guards", () => {
       v3HealthScore: 50,
       publicSlug: newUlid().toLowerCase(),
     });
+    expect(audit.micrositeEnabled).toBe(true);
+    expect(audit.reviewedByOperatorAt).toBeTruthy();
+
     await ports.leads.setLatestAudit(lead.id, audit.id, 50, "outpaced_by_faster_rivals");
     await transitionLeadState(ports, { leadId: lead.id, toState: "audited" });
 
-    // 1. Unreviewed -> rejected
-    await expect(
-      transitionLeadState(ports, { leadId: lead.id, toState: "ready_for_outreach" }),
-    ).rejects.toBeInstanceOf(InvalidStateTransitionError);
-
-    // 2. Reviewed but 0 contacts -> rejected
-    await ports.audits.markReviewed(audit.id);
+    // 1. 0 contacts -> rejected
     await expect(
       transitionLeadState(ports, { leadId: lead.id, toState: "ready_for_outreach" }),
     ).rejects.toBeInstanceOf(InvalidStateTransitionError);

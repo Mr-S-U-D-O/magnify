@@ -2,15 +2,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_BRANDING } from "../src/config/branding.js";
 import {
   computeAuthorityTrend,
   fetchOpenPageRank,
 } from "../src/modules/open-pagerank.js";
 import type { FullAuditReport } from "../src/orchestrator/full-audit.js";
+import { renderExecutiveBriefHtml } from "../src/pdf/brief-template.js";
 import { renderAuditPdf } from "../src/pdf/renderer.js";
-import { renderAuditHtml } from "../src/pdf/template.js";
 import { packVerifiedEvidence } from "../src/synthesis/evidence-packer.js";
-import { buildDeterministicNarrative } from "../src/synthesis/fallback-compiler.js";
+import { buildDeterministicDualNarrative } from "../src/synthesis/fallback-compiler.js";
 import type { ModuleResult, Stage1Modules } from "../src/types/audit.js";
 import { closeBrowser } from "../src/utils/browser.js";
 
@@ -428,13 +429,29 @@ describe("V1.1 Downstream Evidence Packer & 2-Page PDF OPR Column", () => {
       delta12m: 0.45,
     });
 
-    const narrative = buildDeterministicNarrative(bundle);
-    const html = renderAuditHtml({ report, bundle, narrative });
-    expect(html).toContain("4.6 <span");
-    expect(html).toContain("(180 ref)");
+    const dual = buildDeterministicDualNarrative(bundle);
+    const html = renderExecutiveBriefHtml({
+      report,
+      bundle,
+      dual,
+      branding: DEFAULT_BRANDING,
+      logoDataUri: null,
+      assets: {
+        desktopHero: null,
+        mobileHero: null,
+        desktopAnnotated: null,
+        mobileAnnotated: null,
+        crop1: null,
+        crop2: null,
+        competitor1Desktop: null,
+        competitor1Mobile: null,
+      },
+    });
+    expect(html).toContain("<td>4.6</td>");
+    expect(html).toContain("<td>3.4</td>");
 
-    const pdfPath = path.join(outDir, "v11-audit.pdf");
-    const htmlPath = path.join(outDir, "v11-audit.html");
+    const pdfPath = path.join(outDir, "v11-executive-brief.pdf");
+    const htmlPath = path.join(outDir, "v11-executive-brief.html");
     const pdfRes = await renderAuditPdf({ html, pdfPath, htmlPath });
     expect(pdfRes.pageCount).toBe(2);
     expect(pdfRes.overflowWarnings).toEqual([]);

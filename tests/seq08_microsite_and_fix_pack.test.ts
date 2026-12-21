@@ -122,6 +122,8 @@ describe("Seq08 — Hosted Audit Microsite (/r/:slug), Tally Popup & Telemetry",
     expect(html).toContain("slug_valid_123");
     expect(html).toContain("Prospect Estimate");
     expect(html).toContain("/r/slug_valid_123/pdf");
+    expect(html).toContain("Download full 8-page dossier PDF");
+    expect(html).toContain("Full 8-Page Growth Dossier");
 
     await ports.audits.update(audit.id, { micrositeEnabled: false });
     const disabledRes = await worker.fetch(

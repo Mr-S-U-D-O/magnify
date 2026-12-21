@@ -3,14 +3,18 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { isBoilerplatePath } from "../src/analysis/page-gap-diff.js";
+import { DEFAULT_BRANDING } from "../src/config/branding.js";
 import { isExcludedCompetitorDomain } from "../src/constants/directory-blocklist.js";
 import type { FullAuditReport } from "../src/orchestrator/full-audit.js";
+import { renderExecutiveBriefHtml } from "../src/pdf/brief-template.js";
 import { renderAuditPdf } from "../src/pdf/renderer.js";
-import { renderAuditHtml } from "../src/pdf/template.js";
 import { selectCompetitorsFromSerp } from "../src/serp/competitor-finder.js";
 import { normalizeSerperResponse } from "../src/serp/serper.js";
 import { packVerifiedEvidence } from "../src/synthesis/evidence-packer.js";
-import { buildDeterministicNarrative } from "../src/synthesis/fallback-compiler.js";
+import {
+  buildDeterministicDualNarrative,
+  buildDeterministicNarrative,
+} from "../src/synthesis/fallback-compiler.js";
 import { applyTextGuardAndAntiHallucination } from "../src/synthesis/text-guard.js";
 import { CompiledReportNarrativeSchema } from "../src/synthesis/types.js";
 import type { ModuleResult, Stage1Modules } from "../src/types/audit.js";
@@ -379,8 +383,24 @@ describe("Playwright 2-Page A4 PDF Renderer", () => {
 
     const report = buildMockFullReport();
     const bundle = packVerifiedEvidence(report);
-    const narrative = buildDeterministicNarrative(bundle);
-    const html = renderAuditHtml({ report, bundle, narrative });
+    const dual = buildDeterministicDualNarrative(bundle);
+    const html = renderExecutiveBriefHtml({
+      report,
+      bundle,
+      dual,
+      branding: DEFAULT_BRANDING,
+      logoDataUri: null,
+      assets: {
+        desktopHero: null,
+        mobileHero: null,
+        desktopAnnotated: null,
+        mobileAnnotated: null,
+        crop1: null,
+        crop2: null,
+        competitor1Desktop: null,
+        competitor1Mobile: null,
+      },
+    });
 
     const pdfPath = path.join(outDir, "test-audit.pdf");
     const htmlPath = path.join(outDir, "test-audit.html");

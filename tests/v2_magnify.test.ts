@@ -225,8 +225,8 @@ describe("V2.0 Hono API Routes (DELETE, inline PDF, JSON export, System Status)"
     } as FullAuditReport;
 
     await saveAuditReport("demo.co.za", mockReport, outDir);
-    await fs.writeFile(path.join(outDir, "demo.co.za-audit.pdf"), "%PDF-1.4\n", "utf-8");
-    await fs.writeFile(path.join(outDir, "demo.co.za-audit.html"), "<html></html>", "utf-8");
+    await fs.writeFile(path.join(outDir, "demo.co.za-executive-brief.pdf"), "%PDF-1.4\n", "utf-8");
+    await fs.writeFile(path.join(outDir, "demo.co.za-executive-brief.html"), "<html></html>", "utf-8");
 
     const app = createApp({ outputDir: outDir });
 
@@ -238,11 +238,11 @@ describe("V2.0 Hono API Routes (DELETE, inline PDF, JSON export, System Status)"
     expect(stJson.appVersion).toBe("3.1.0");
     expect(JSON.stringify(stJson)).not.toContain("opr_live_");
 
-    // Inline PDF
+    // Inline PDF (serves 2-page Executive Brief)
     const inlinePdf = await app.request("/api/audits/demo.co.za/pdf?inline=1");
     expect(inlinePdf.status).toBe(200);
     expect(inlinePdf.headers.get("Content-Disposition")).toContain("inline;");
-    expect(inlinePdf.headers.get("Content-Disposition")).toContain("demo.co.za-magnify-audit.pdf");
+    expect(inlinePdf.headers.get("Content-Disposition")).toContain("demo.co.za-magnify-executive-brief.pdf");
 
     // JSON export
     const jsonExp = await app.request("/api/audits/demo.co.za/json");

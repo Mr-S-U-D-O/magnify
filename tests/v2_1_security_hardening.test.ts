@@ -2,16 +2,17 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { DEFAULT_BRANDING } from "../src/config/branding.js";
 import type { FullAuditReport } from "../src/orchestrator/full-audit.js";
+import { renderExecutiveBriefHtml } from "../src/pdf/brief-template.js";
 import { renderAuditPdf } from "../src/pdf/renderer.js";
-import { renderAuditHtml } from "../src/pdf/template.js";
 import {
   assertSafeAuditId,
   PathTraversalError,
   resolveAuditPaths,
 } from "../src/server/store.js";
 import { packVerifiedEvidence } from "../src/synthesis/evidence-packer.js";
-import { buildDeterministicNarrative } from "../src/synthesis/fallback-compiler.js";
+import { buildDeterministicDualNarrative } from "../src/synthesis/fallback-compiler.js";
 import type { ModuleResult, Stage1Modules } from "../src/types/audit.js";
 import { closeBrowser } from "../src/utils/browser.js";
 import { redactSecrets } from "../src/utils/http.js";
@@ -92,7 +93,8 @@ describe("V2.1 Path Traversal & File Containment", () => {
     }
 
     const ok = resolveAuditPaths("macramos.co.za", path.join(os.tmpdir(), "magnify-out"));
-    expect(ok.pdfPath.endsWith("macramos.co.za-audit.pdf")).toBe(true);
+    expect(ok.briefPdfPath.endsWith("macramos.co.za-executive-brief.pdf")).toBe(true);
+    expect(ok.dossierPdfPath.endsWith("macramos.co.za-full-dossier.pdf")).toBe(true);
   });
 });
 
@@ -211,16 +213,32 @@ describe("V2.1 XSS Escaping & Playwright PDF Network Isolation", () => {
     };
 
     const bundle = packVerifiedEvidence(report);
-    const narrative = buildDeterministicNarrative(bundle);
-    const html = renderAuditHtml({ report, bundle, narrative });
+    const dual = buildDeterministicDualNarrative(bundle);
+    const html = renderExecutiveBriefHtml({
+      report,
+      bundle,
+      dual,
+      branding: DEFAULT_BRANDING,
+      logoDataUri: null,
+      assets: {
+        desktopHero: null,
+        mobileHero: null,
+        desktopAnnotated: null,
+        mobileAnnotated: null,
+        crop1: null,
+        crop2: null,
+        competitor1Desktop: null,
+        competitor1Mobile: null,
+      },
+    });
 
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
 
     // Even with an injected external image tag inside Page 1, Playwright aborts outbound network calls and still compiles a 2-page PDF
     const injectedHtml = html.replace(
-      '<div class="banner">',
-      '<div class="banner"><img src="https://example.invalid/should-be-aborted.png" width="1" height="1" alt="" />',
+      '<div class="page-body">',
+      '<div class="page-body"><img src="https://example.invalid/should-be-aborted.png" width="1" height="1" alt="" />',
     );
     const pdfRes = await renderAuditPdf({
       html: injectedHtml,

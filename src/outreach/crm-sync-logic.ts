@@ -1,4 +1,5 @@
 import type { AuditRecord, LeadRecord, StoragePorts } from "../core/ports/repositories.js";
+import { transitionLeadState } from "../core/lifecycle/lead-state-machine.js";
 import type { BusinessScope, CompetitorSelectionResult, TargetQueryInfo } from "../serp/types.js";
 import type { Stage1AuditReport, V3HealthScoreBreakdown, DecisionEngineResult } from "../types/audit.js";
 
@@ -581,16 +582,21 @@ export async function syncCompletedAuditToPorts(
   }
 
   await ports.leads.setLatestAudit(lead.id, audit.id, score, archetypeId);
-  const updatedLead = await ports.leads.update(lead.id, {
+  let updatedLead = await ports.leads.update(lead.id, {
     companyName,
     icpFitScore: icp.score,
     icpTier: icp.tier,
-    ...(lead.lifecycleState === "new" ||
-    lead.lifecycleState === "queued_for_audit" ||
-    lead.lifecycleState === "rejected"
-      ? { lifecycleState: "audited" }
-      : {}),
   });
+  if (
+    updatedLead.lifecycleState === "new" ||
+    updatedLead.lifecycleState === "queued_for_audit" ||
+    updatedLead.lifecycleState === "rejected"
+  ) {
+    updatedLead = await transitionLeadState(ports, {
+      leadId: lead.id,
+      toState: "audited",
+    });
+  }
 
   console.log(
     `[Magnify CRM Sync] Synced ${domain} (${companyName}, ${icp.tier.toUpperCase()} ${icp.score}) -> Leads Sheet`,

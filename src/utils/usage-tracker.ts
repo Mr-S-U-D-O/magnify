@@ -36,6 +36,8 @@ export function getCurrentMonthKey(now: Date = new Date()): string {
 
 export function getUsageFilePath(customPath?: string, now: Date = new Date()): string {
   if (customPath) return customPath;
+  const envFile = process.env["MAGNIFY_USAGE_FILE"]?.trim();
+  if (envFile) return path.resolve(envFile);
   return path.resolve(process.cwd(), "data", `usage-${getCurrentMonthKey(now)}.json`);
 }
 

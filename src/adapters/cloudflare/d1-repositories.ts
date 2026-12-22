@@ -1,5 +1,10 @@
 import type { ArtifactStore, StoragePorts } from "../../core/ports/repositories.js";
-import { buildSqlStoragePorts, type SqlDriver, type SqlParam } from "../sqlite/sql-repositories.js";
+import {
+  buildSqlStoragePorts,
+  type BatchStatement,
+  type SqlDriver,
+  type SqlParam,
+} from "../sqlite/sql-repositories.js";
 
 export interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
@@ -10,6 +15,9 @@ export interface D1PreparedStatementLike {
 
 export interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
+  batch?(
+    statements: D1PreparedStatementLike[],
+  ): Promise<Array<{ meta?: { changes?: number } }>>;
 }
 
 export interface R2BucketLike {
@@ -22,7 +30,10 @@ export interface R2BucketLike {
     arrayBuffer(): Promise<ArrayBuffer>;
     httpMetadata?: { contentType?: string };
   } | null>;
-  list(options?: { prefix?: string }): Promise<{ objects: Array<{ key: string }> }>;
+  list(options?: {
+    prefix?: string;
+    cursor?: string;
+  }): Promise<{ objects: Array<{ key: string }>; truncated?: boolean; cursor?: string }>;
   delete(keys: string | string[]): Promise<void>;
 }
 
@@ -44,6 +55,20 @@ class D1Driver implements SqlDriver {
   async run(sql: string, params: SqlParam[] = []): Promise<{ changes: number }> {
     const res = await this.db.prepare(sql).bind(...params).run();
     return { changes: Number(res.meta?.changes ?? 0) };
+  }
+
+  async batch(statements: BatchStatement[]): Promise<Array<{ changes: number }>> {
+    if (statements.length === 0) return [];
+    if (typeof this.db.batch === "function") {
+      const prepared = statements.map((s) => this.db.prepare(s.sql).bind(...(s.params ?? [])));
+      const results = await this.db.batch(prepared);
+      return results.map((r) => ({ changes: Number(r.meta?.changes ?? 0) }));
+    }
+    const out: Array<{ changes: number }> = [];
+    for (const s of statements) {
+      out.push(await this.run(s.sql, s.params ?? []));
+    }
+    return out;
   }
 }
 
@@ -71,11 +96,21 @@ export class R2ArtifactStore implements ArtifactStore {
   }
 
   async deletePrefix(prefix: string): Promise<void> {
-    const list = await this.bucket.list({ prefix });
-    const keys = list.objects.map((o) => o.key);
-    if (keys.length > 0) {
-      await this.bucket.delete(keys);
+    const clean = prefix.replace(/^[/\\]+/, "").trim();
+    if (!clean) {
+      throw new Error(`Refusing to delete empty or root prefix: "${prefix}"`);
     }
+    let cursor: string | undefined;
+    do {
+      const listed = await this.bucket.list(
+        cursor ? { prefix: clean, cursor } : { prefix: clean },
+      );
+      const keys = listed.objects.map((o) => o.key);
+      if (keys.length > 0) {
+        await this.bucket.delete(keys);
+      }
+      cursor = listed.truncated ? listed.cursor : undefined;
+    } while (cursor);
   }
 }
 

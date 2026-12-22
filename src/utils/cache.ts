@@ -18,10 +18,16 @@ export interface CacheEnvelope<T> {
 
 const DEFAULT_CACHE_DIR = path.resolve(process.cwd(), "data", "cache");
 
-function buildCacheFilePath(source: string, key: string, cacheDir = DEFAULT_CACHE_DIR): string {
+function resolveCacheDir(cacheDir?: string): string {
+  if (cacheDir) return cacheDir;
+  const envDir = process.env["MAGNIFY_CACHE_DIR"]?.trim();
+  return envDir ? path.resolve(envDir) : DEFAULT_CACHE_DIR;
+}
+
+function buildCacheFilePath(source: string, key: string, cacheDir?: string): string {
   const safeSource = source.replace(/[^a-z0-9_-]/gi, "_").toLowerCase();
   const hash = crypto.createHash("sha256").update(key).digest("hex");
-  return path.join(cacheDir, safeSource, `${hash}.json`);
+  return path.join(resolveCacheDir(cacheDir), safeSource, `${hash}.json`);
 }
 
 /**

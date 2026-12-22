@@ -2,10 +2,16 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { StoragePorts } from "../../core/ports/repositories.js";
+import { transitionLeadState } from "../../core/lifecycle/lead-state-machine.js";
 import type { FullAuditReport } from "../../orchestrator/full-audit.js";
 import { buildFullAuditEvidenceSummary } from "../../outreach/crm-sync-logic.js";
 import { newToken } from "../../utils/id.js";
-import { buildSqlStoragePorts, type SqlDriver, type SqlParam } from "../sqlite/sql-repositories.js";
+import {
+  buildSqlStoragePorts,
+  type BatchStatement,
+  type SqlDriver,
+  type SqlParam,
+} from "../sqlite/sql-repositories.js";
 import { LocalArtifactStore } from "./local-artifact-store.js";
 
 class NodeSqliteDriver implements SqlDriver {
@@ -29,6 +35,24 @@ class NodeSqliteDriver implements SqlDriver {
     const stmt = this.db.prepare(sql);
     const res = stmt.run(...params);
     return { changes: Number(res.changes ?? 0) };
+  }
+
+  async batch(statements: BatchStatement[]): Promise<Array<{ changes: number }>> {
+    if (statements.length === 0) return [];
+    const results: Array<{ changes: number }> = [];
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const s of statements) {
+        const stmt = this.db.prepare(s.sql);
+        const res = stmt.run(...(s.params ?? []));
+        results.push({ changes: Number(res.changes ?? 0) });
+      }
+      this.db.exec("COMMIT");
+      return results;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   async close(): Promise<void> {
@@ -88,7 +112,7 @@ export async function createLocalStoragePorts(options: {
         if (!domain) continue;
 
         const existingLead = await ports.leads.getByDomain(op.id, domain);
-        if (existingLead?.latestAuditId) continue;
+        if (existingLead) continue;
 
         const companyName =
           report.stage4?.bundle?.v3?.clientDisplayName ??
@@ -157,7 +181,10 @@ export async function createLocalStoragePorts(options: {
         }
 
         await ports.leads.setLatestAudit(lead.id, audit.id, score, archetypeId);
-        await ports.leads.update(lead.id, { lifecycleState: "audited" });
+        await transitionLeadState(ports, {
+          leadId: lead.id,
+          toState: "audited",
+        });
         count += 1;
       } catch {
         // Ignore malformed legacy JSON

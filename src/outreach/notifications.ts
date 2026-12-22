@@ -35,7 +35,7 @@ export function buildDailyDigestSummary(input: {
       `- New replies detected: ${input.repliesCount}`,
       `- Bounces detected: ${input.bouncesCount}`,
       "",
-      `Open Inbox & Pipeline: ${base}/#/inbox`,
+      `Open Outreach: ${base}/#/outreach`,
     ].join("\n"),
   };
 }

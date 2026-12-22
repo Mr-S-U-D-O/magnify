@@ -187,25 +187,48 @@ export function createTrackingPixelRoutes(options: {
   return router;
 }
 
+function escapeHtml(value: unknown): string {
+  if (value == null) return "";
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+const UNSUB_SECURITY_HEADERS = {
+  "Cache-Control": "no-store",
+  "X-Robots-Tag": "noindex, nofollow",
+} as const;
+
 export function createUnsubscribeRoutes(options: {
   getPorts: (env: unknown) => StoragePorts;
   getSecret: (env: unknown) => string;
 }) {
   const router = new Hono();
 
-  const handleUnsub = async (
-    c: {
-      req: { param(k: string): string };
-      env: unknown;
-      html(s: string, st?: number): Response | Promise<Response>;
-      text(s: string, st?: number): Response | Promise<Response>;
-    },
-    isPost: boolean,
-  ) => {
+  router.get("/:signedToken", async (c) => {
     const token = c.req.param("signedToken");
     const payload = await verifySignedUnsubscribeToken(token, options.getSecret(c.env));
     if (!payload) {
-      return c.text("Invalid or expired unsubscribe link.", 400);
+      return c.text("Invalid or expired unsubscribe link.", 400, UNSUB_SECURITY_HEADERS);
+    }
+
+    const safeEmail = escapeHtml(payload.email);
+    const safeAction = `/unsubscribe/${encodeURIComponent(token)}`;
+    return c.html(
+      `<!doctype html><html><body style="font-family:system-ui;max-width:520px;margin:60px auto;padding:20px;"><h2>Confirm unsubscribe</h2><p>Remove <strong>${safeEmail}</strong> from all future follow-ups?</p><form method="POST" action="${safeAction}"><button type="submit" style="padding:10px 18px;font-size:15px;cursor:pointer;">Confirm unsubscribe</button></form></body></html>`,
+      200,
+      UNSUB_SECURITY_HEADERS,
+    );
+  });
+
+  router.post("/:signedToken", async (c) => {
+    const token = c.req.param("signedToken");
+    const payload = await verifySignedUnsubscribeToken(token, options.getSecret(c.env));
+    if (!payload) {
+      return c.text("Invalid or expired unsubscribe link.", 400, UNSUB_SECURITY_HEADERS);
     }
 
     const ports = options.getPorts(c.env);
@@ -219,7 +242,12 @@ export function createUnsubscribeRoutes(options: {
     await transitionLeadState(ports, {
       leadId: payload.leadId,
       toState: "unsubscribed",
-    }).catch(() => {});
+    }).catch((err) => {
+      console.warn(
+        "[unsub] transitionLeadState skipped:",
+        err instanceof Error ? err.message : String(err),
+      );
+    });
     await ports.outreach.recordEvent({
       outreachEmailId: null,
       leadId: payload.leadId,
@@ -230,17 +258,13 @@ export function createUnsubscribeRoutes(options: {
       metadataJson: JSON.stringify({ email: payload.email }),
     });
 
-    if (isPost) {
-      return c.text("Unsubscribed", 200);
-    }
+    const safeEmail = escapeHtml(payload.email);
     return c.html(
-      `<!doctype html><html><body style="font-family:system-ui;max-width:520px;margin:60px auto;padding:20px;"><h2>You are unsubscribed</h2><p>${payload.email} has been removed from all future follow-ups.</p></body></html>`,
+      `<!doctype html><html><body style="font-family:system-ui;max-width:520px;margin:60px auto;padding:20px;"><h2>You are unsubscribed</h2><p>${safeEmail} has been removed from all future follow-ups.</p></body></html>`,
       200,
+      UNSUB_SECURITY_HEADERS,
     );
-  };
-
-  router.get("/:signedToken", (c) => handleUnsub(c, false));
-  router.post("/:signedToken", (c) => handleUnsub(c, true));
+  });
 
   return router;
 }

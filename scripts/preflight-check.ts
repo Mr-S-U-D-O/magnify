@@ -264,6 +264,23 @@ export async function runPreflightChecks(options?: {
             errors.push("Expected additive indexes from 0002_indexes.sql were not created");
           }
         }
+        if (migrationFiles.includes("0003_hardening.sql")) {
+          const idxNames = new Set(indexes.map((r) => r.name));
+          const required0003 = [
+            "idx_artifacts_audit_kind_unique",
+            "idx_jobs_op_created",
+            "idx_jobs_status_lease",
+            "idx_deals_op_updated",
+            "idx_outreach_camp_status_sched",
+            "idx_outreach_lead_created",
+            "idx_suppression_op_created",
+            "idx_audits_lead_created",
+          ];
+          const missing0003 = required0003.filter((n) => !idxNames.has(n));
+          if (missing0003.length > 0) {
+            errors.push(`Expected hardening indexes from 0003_hardening.sql missing: ${missing0003.join(", ")}`);
+          }
+        }
         db.close();
       } catch (err) {
         errors.push(`Migration failed: ${err instanceof Error ? err.message : String(err)}`);

@@ -4,6 +4,9 @@
   "description": "Magnify — Local-first $0/month SEO, Speed, Infrastructure, AI-Search & Competitor Visibility audit engine",
   "type": "module",
   "private": true,
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "scripts": {
     "audit": "tsx src/cli.ts",
     "ui": "tsx src/server/index.ts",
@@ -25,7 +28,6 @@
     "fast-xml-parser": "^4.5.0",
     "hono": "^5.0.2",
     "p-limit": "^6.2.0",
-    "papaparse": "^5.7.1",
     "playwright": "^1.50.0",
     "tldts": "^7.0.0",
     "tsx": "^4.19.3",
@@ -33,8 +35,9 @@
   },
   "devDependencies": {
     "@types/node": "^22.13.0",
-    "@types/papaparse": "^5.5.3",
+    "esbuild": "^0.28.2",
     "typescript": "^5.7.3",
-    "vitest": "^3.0.7"
+    "vitest": "^3.0.7",
+    "wrangler": "^3.99.0"
   }
 }

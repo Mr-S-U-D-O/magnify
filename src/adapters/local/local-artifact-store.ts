@@ -45,7 +45,45 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async deletePrefix(prefix: string): Promise<void> {
-    const target = this.resolveSafe(prefix);
-    await fsp.rm(target, { recursive: true, force: true }).catch(() => {});
+    const clean = prefix.replace(/^[/\\]+/, "").trim();
+    if (!clean) {
+      throw new Error(`Refusing to delete empty or root prefix: "${prefix}"`);
+    }
+    const target = this.resolveSafe(clean);
+    if (target === this.root) {
+      throw new Error(`Refusing to delete root directory for prefix: "${prefix}"`);
+    }
+
+    // 1. If prefix is an existing directory (or ends with /), remove it recursively
+    try {
+      const stat = await fsp.stat(target);
+      if (stat.isDirectory() || clean.endsWith("/") || clean.endsWith("\\")) {
+        await fsp.rm(target, { recursive: true, force: true });
+        return;
+      }
+    } catch (err) {
+      if ((err as { code?: string }).code !== "ENOENT") {
+        throw err;
+      }
+    }
+
+    // 2. Otherwise treat as a filename prefix inside the resolved parent directory
+    const parentDir = path.dirname(target);
+    const basePrefix = path.basename(target);
+    let entries: string[];
+    try {
+      entries = await fsp.readdir(parentDir);
+    } catch (err) {
+      if ((err as { code?: string }).code === "ENOENT") {
+        return;
+      }
+      throw err;
+    }
+
+    for (const entry of entries) {
+      if (entry.startsWith(basePrefix)) {
+        await fsp.rm(path.join(parentDir, entry), { recursive: true, force: true });
+      }
+    }
   }
 }

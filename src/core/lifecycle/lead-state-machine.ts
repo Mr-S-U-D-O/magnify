@@ -8,11 +8,11 @@ export class InvalidStateTransitionError extends Error {
 }
 
 const ALLOWED_TRANSITIONS: Record<LeadLifecycleState, LeadLifecycleState[]> = {
-  new: ["queued_for_audit", "rejected", "nurture"],
+  new: ["queued_for_audit", "audited", "rejected", "nurture"],
   queued_for_audit: ["audited", "new", "rejected"],
-  rejected: ["queued_for_audit", "nurture"],
-  audited: ["ready_for_outreach", "nurture", "queued_for_audit", "rejected"],
-  ready_for_outreach: ["in_sequence", "nurture", "tally_submitted", "meeting_booked"],
+  rejected: ["queued_for_audit", "audited", "nurture"],
+  audited: ["ready_for_outreach", "in_sequence", "nurture", "queued_for_audit", "rejected"],
+  ready_for_outreach: ["in_sequence", "nurture", "queued_for_audit", "tally_submitted", "meeting_booked"],
   in_sequence: [
     "replied_positive",
     "replied_neutral",
@@ -27,7 +27,7 @@ const ALLOWED_TRANSITIONS: Record<LeadLifecycleState, LeadLifecycleState[]> = {
   replied_positive: ["tally_submitted", "meeting_booked", "proposal_sent", "nurture", "client_lost"],
   replied_neutral: ["replied_positive", "replied_negative", "tally_submitted", "meeting_booked", "nurture"],
   replied_negative: ["unsubscribed", "nurture"],
-  bounced: ["ready_for_outreach", "nurture"],
+  bounced: ["ready_for_outreach", "queued_for_audit", "nurture"],
   unsubscribed: [],
   tally_submitted: ["meeting_booked", "proposal_sent", "client_won", "client_lost", "nurture"],
   meeting_booked: ["proposal_sent", "client_won", "client_lost", "nurture"],
@@ -43,6 +43,8 @@ export interface StateTransitionInput {
   bouncedContactId?: string;
   bouncedOutreachEmailId?: string;
   dealTitle?: string;
+  manualOperatorOverride?: boolean;
+  lastContactedAt?: string;
 }
 
 const DELIVERABLE_STATUSES = new Set(["syntax_mx_ok", "verified_deliverable"]);
@@ -60,15 +62,40 @@ export async function transitionLeadState(
     throw new InvalidStateTransitionError(`Lead "${input.leadId}" not found.`);
   }
 
-  const allowed = ALLOWED_TRANSITIONS[lead.lifecycleState] ?? [];
-  if (!allowed.includes(input.toState)) {
+  // Strictly terminal: unsubscribed can never be escaped (even via manualOperatorOverride)
+  if (lead.lifecycleState === "unsubscribed") {
     throw new InvalidStateTransitionError(
       `Illegal transition "${lead.lifecycleState}" -> "${input.toState}" for lead ${lead.registrableDomain}.`,
     );
   }
 
-  // Guard 1: Entering ready_for_outreach requires a completed audit + >=1 deliverable contact + unsuppressed
-  if (input.toState === "ready_for_outreach") {
+  // Idempotent self-transition for non-terminal states
+  if (lead.lifecycleState === input.toState) {
+    if (input.lastContactedAt) {
+      return ports.leads.update(lead.id, { lastContactedAt: input.lastContactedAt });
+    }
+    return lead;
+  }
+
+  if (!input.manualOperatorOverride) {
+    const allowed = ALLOWED_TRANSITIONS[lead.lifecycleState] ?? [];
+    if (!allowed.includes(input.toState)) {
+      throw new InvalidStateTransitionError(
+        `Illegal transition "${lead.lifecycleState}" -> "${input.toState}" for lead ${lead.registrableDomain}.`,
+      );
+    }
+  }
+
+  // Guard 1: Entering ready_for_outreach (or in_sequence from audited) requires audit + deliverable + unsuppressed.
+  // Even under manualOperatorOverride, moving to ready_for_outreach or in_sequence always checks suppression.
+  const needsFullOutreachGuard =
+    !input.manualOperatorOverride &&
+    (input.toState === "ready_for_outreach" ||
+      (input.toState === "in_sequence" && lead.lifecycleState === "audited"));
+  const needsSuppressionCheck =
+    input.toState === "ready_for_outreach" || input.toState === "in_sequence";
+
+  if (needsFullOutreachGuard) {
     if (!lead.latestAuditId) {
       throw new InvalidStateTransitionError("Cannot mark ready_for_outreach without a completed audit.");
     }
@@ -90,6 +117,23 @@ export async function transitionLeadState(
         throw new InvalidStateTransitionError(
           `Lead or contact (${c.email} / ${lead.registrableDomain}) is on the suppression list.`,
         );
+      }
+    }
+  } else if (needsSuppressionCheck) {
+    const contacts = await ports.leads.listContacts(lead.id);
+    if (contacts.length === 0) {
+      if (await ports.suppression.isSuppressed(lead.operatorId, "", lead.registrableDomain)) {
+        throw new InvalidStateTransitionError(
+          `Lead domain (${lead.registrableDomain}) is on the suppression list.`,
+        );
+      }
+    } else {
+      for (const c of contacts) {
+        if (await ports.suppression.isSuppressed(lead.operatorId, c.email, lead.registrableDomain)) {
+          throw new InvalidStateTransitionError(
+            `Lead or contact (${c.email} / ${lead.registrableDomain}) is on the suppression list.`,
+          );
+        }
       }
     }
   }
@@ -159,6 +203,9 @@ export async function transitionLeadState(
 
   const nowIso = new Date().toISOString();
   const patch: Partial<LeadRecord> = { lifecycleState: input.toState };
+  if (input.lastContactedAt) {
+    patch.lastContactedAt = input.lastContactedAt;
+  }
   if (
     input.toState === "replied_positive" ||
     input.toState === "replied_neutral" ||

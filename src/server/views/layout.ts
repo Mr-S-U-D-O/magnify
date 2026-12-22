@@ -47,7 +47,7 @@ export const DASHBOARD_LAYOUT_HTML = `
           <button type="button" class="icon-btn" id="btn-toggle-sidebar" aria-label="Toggle sidebar">
             <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
           </button>
-          <span class="topbar-crumb" id="topbar-crumb">Magnify / Leads Sheet CRM</span>
+          <span class="topbar-crumb" id="topbar-crumb">Magnify / Leads</span>
         </div>
         <div style="display:flex;align-items:center;gap:10px">
           <span class="badge badge-neutral" id="topbar-api-pill">Checking APIs...</span>

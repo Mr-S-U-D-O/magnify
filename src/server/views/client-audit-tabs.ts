@@ -9,6 +9,14 @@ export const DASHBOARD_AUDIT_TABS_JS = `
   let activeVisualMode = 'annotated';
   let activeMicrositeView = 'web';
 
+  function safeCssToken(val) {
+    return String(val || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  }
+
+  function isValidHexColor(val) {
+    return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(String(val || '').trim());
+  }
+
   function openLightbox(src, title) {
     $('lb-img').src = src;
     $('lb-title').textContent = title || 'Screenshot Preview';
@@ -261,7 +269,8 @@ export const DASHBOARD_AUDIT_TABS_JS = `
           (opps.length
             ? '<div class="table-wrap"><table><thead><tr><th>Roadmap</th><th>Opportunity</th><th>Quadrant</th><th>Impact / Effort</th><th>Evidence</th></tr></thead><tbody>' +
                 opps.map((o) => {
-                  const qCls = o.quadrant === 'quick_win' ? 'badge-pass' : (o.quadrant === 'major_project' ? 'badge-warn' : 'badge-neutral');
+                  const qTok = safeCssToken(o.quadrant);
+                  const qCls = qTok === 'quick_win' ? 'badge-pass' : (qTok === 'major_project' ? 'badge-warn' : 'badge-neutral');
                   return '<tr>' +
                     '<td class="mono" style="white-space:nowrap">' + esc((o.roadmapPhase || '').replace(/_/g, ' ')) + '</td>' +
                     '<td style="font-weight:600">' + esc(o.title) + '</td>' +
@@ -353,7 +362,7 @@ export const DASHBOARD_AUDIT_TABS_JS = `
                 '<div><strong>CMS / Stack:</strong> ' + esc((mods.browserRecon && mods.browserRecon.data && mods.browserRecon.data.cmsAndStack.join(', ')) || 'Custom / Unknown') + '</div>' +
                 '<div><strong>GBP:</strong> ' + (brRep && brRep.prospectGbp && brRep.prospectGbp.found ? esc(brRep.prospectGbp.rating || 'N/A') + '★ (' + esc(brRep.prospectGbp.reviewCount || 0) + ' reviews)' : 'Not surfaced') + '</div>' +
                 '<div><strong>First archived:</strong> ' + esc((wb && wb.firstArchivedYear) || 'N/A') + ' · <strong>Sitemap updated:</strong> ' + esc(sm && sm.daysSinceLastUpdate != null ? sm.daysSinceLastUpdate + 'd ago' : 'Unknown') + '</div>' +
-                (bp && bp.brandColors && bp.brandColors.length ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">' + bp.brandColors.map((hex) => '<span class="swatch-pill"><span class="swatch-dot" style="background:' + esc(hex) + '"></span>' + esc(hex) + '</span>').join('') + '</div>' : '') +
+                (bp && bp.brandColors && bp.brandColors.length ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">' + bp.brandColors.filter((hex) => isValidHexColor(hex)).map((hex) => { const safeHex = String(hex).trim(); return '<span class="swatch-pill"><span class="swatch-dot" style="background:' + safeHex + '"></span>' + esc(safeHex) + '</span>'; }).join('') + '</div>' : '') +
               '</div>' +
             '</div>' +
             '<div>' +

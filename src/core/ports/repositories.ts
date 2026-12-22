@@ -353,6 +353,9 @@ export interface JobRecord {
   payloadJson: string;
   eventsJson: string;
   errorMessage: string | null;
+  heartbeatAt: string | null;
+  leaseExpiresAt: string | null;
+  attemptCount: number;
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -429,6 +432,7 @@ export interface StoragePorts {
         offset?: number;
       },
     ): Promise<LeadRecord[]>;
+    countByOperator(operatorId: string): Promise<number>;
     update(id: string, patch: Partial<LeadRecord>): Promise<LeadRecord>;
     delete(id: string): Promise<void>;
     resetAll(operatorId: string): Promise<void>;
@@ -469,11 +473,19 @@ export interface StoragePorts {
     getById(id: string): Promise<AuditRecord | null>;
     getBySlug(slug: string): Promise<AuditRecord | null>;
     listByLead(leadId: string): Promise<AuditRecord[]>;
-    listLatestByOperator(operatorId: string): Promise<AuditRecord[]>;
+    listLatestByOperator(
+      operatorId: string,
+      options?: { limit?: number; offset?: number },
+    ): Promise<AuditRecord[]>;
     update(id: string, patch: Partial<AuditRecord>): Promise<void>;
+    patchEvidenceSummary(
+      auditId: string,
+      patch: Record<string, unknown>,
+    ): Promise<AuditRecord | null>;
     markReviewed(id: string): Promise<void>;
     recordArtifact(input: Omit<AuditArtifactRecord, "id" | "createdAt">): Promise<AuditArtifactRecord>;
     listArtifacts(auditId: string): Promise<AuditArtifactRecord[]>;
+    listArtifactsByAuditIds(auditIds: string[]): Promise<Record<string, AuditArtifactRecord[]>>;
     backfillFromOutputDir(outputDir?: string): Promise<number>;
   };
   outreach: {
@@ -536,6 +548,7 @@ export interface StoragePorts {
       limit?: number,
     ): Promise<OutreachEmailRecord[]>;
     updateOutreachEmail(id: string, patch: Partial<OutreachEmailRecord>): Promise<void>;
+    claimEmailForDrafting(id: string, nowIso: string): Promise<boolean>;
     haltLeadPendingEmails(leadId: string, contactId?: string): Promise<number>;
     recordEvent(input: Omit<EmailEventRecord, "id" | "occurredAt"> & { occurredAt?: string }): Promise<EmailEventRecord>;
     listEventsByLead(leadId: string): Promise<EmailEventRecord[]>;
@@ -552,7 +565,7 @@ export interface StoragePorts {
       },
     ): Promise<SuppressionRecord>;
     isSuppressed(operatorId: string, email: string, domain: string): Promise<boolean>;
-    list(operatorId: string): Promise<SuppressionRecord[]>;
+    list(operatorId: string, options?: { limit?: number; offset?: number }): Promise<SuppressionRecord[]>;
     remove(operatorId: string, id: string): Promise<void>;
   };
   deals: {
@@ -569,7 +582,10 @@ export interface StoragePorts {
       meetingAt?: string | null;
       notes?: string;
     }): Promise<DealRecord>;
-    listByOperator(operatorId: string): Promise<DealRecord[]>;
+    listByOperator(
+      operatorId: string,
+      options?: { limit?: number; offset?: number },
+    ): Promise<DealRecord[]>;
     update(id: string, patch: Partial<DealRecord>): Promise<DealRecord>;
   };
   quotas: {
@@ -588,10 +604,14 @@ export interface StoragePorts {
     getById(id: string): Promise<JobRecord | null>;
     listRecent(operatorId: string, limit?: number): Promise<JobRecord[]>;
     update(id: string, patch: Partial<JobRecord>): Promise<void>;
+    claimLease(jobId: string, nowIso: string, leaseExpiresAt: string): Promise<JobRecord | null>;
   };
   notifications: {
     create(input: Omit<NotificationRecord, "id" | "readAt" | "createdAt">): Promise<NotificationRecord>;
-    listUnread(operatorId: string): Promise<NotificationRecord[]>;
+    listUnread(
+      operatorId: string,
+      options?: { limit?: number; offset?: number },
+    ): Promise<NotificationRecord[]>;
     markRead(id: string): Promise<void>;
   };
   artifacts: ArtifactStore;

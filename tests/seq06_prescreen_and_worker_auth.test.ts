@@ -16,7 +16,10 @@ import worker from "../src/worker/index.js";
 
 function makeFakeD1(): D1DatabaseLike {
   const db = new DatabaseSync(":memory:");
-  db.exec(fsSync.readFileSync(path.resolve(process.cwd(), "migrations/0001_init.sql"), "utf-8"));
+  const migDir = path.resolve(process.cwd(), "migrations");
+  for (const file of fsSync.readdirSync(migDir).filter((f) => f.endsWith(".sql")).sort()) {
+    db.exec(fsSync.readFileSync(path.join(migDir, file), "utf-8"));
+  }
   const wrapStmt = (sql: string, bound: unknown[] = []): D1PreparedStatementLike => ({
     bind: (...values: unknown[]) => wrapStmt(sql, values),
     all: async <T = Record<string, unknown>>() => ({
@@ -29,7 +32,21 @@ function makeFakeD1(): D1DatabaseLike {
       return { meta: { changes: Number(res.changes ?? 0) } };
     },
   });
-  return { prepare: (sql: string) => wrapStmt(sql) };
+  return {
+    prepare: (sql: string) => wrapStmt(sql),
+    batch: async (stmts) => {
+      const out: Array<{ meta?: { changes?: number } }> = [];
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const s of stmts) out.push(await s.run());
+        db.exec("COMMIT");
+        return out;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
 }
 
 function makeFakeR2() {

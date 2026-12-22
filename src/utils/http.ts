@@ -111,11 +111,13 @@ export async function runWithCacheAndIsolation<T>(
   ttlMs: number,
   bypassCache: boolean,
   runner: (startedAtMs: number) => Promise<ModuleResult<T>>,
+  options?: { cacheDir?: string; writeCacheOnBypass?: boolean },
 ): Promise<ModuleResult<T>> {
   const startedAtMs = Date.now();
 
   const cached = await getCached<ModuleResult<T>>(source, cacheKey, ttlMs, {
     bypassCache,
+    cacheDir: options?.cacheDir,
   });
   if (cached) {
     return {
@@ -127,8 +129,14 @@ export async function runWithCacheAndIsolation<T>(
 
   try {
     const fresh = await runner(startedAtMs);
-    if (fresh.status === "ok" || fresh.status === "insufficient_data") {
-      await setCached(source, cacheKey, fresh).catch(() => {});
+    const shouldWriteCache = !bypassCache || options?.writeCacheOnBypass === true;
+    if (shouldWriteCache && (fresh.status === "ok" || fresh.status === "insufficient_data")) {
+      await setCached(source, cacheKey, fresh, { cacheDir: options?.cacheDir }).catch((err) => {
+        console.warn(
+          "[cache] setCached failed:",
+          err instanceof Error ? err.message : String(err),
+        );
+      });
     }
     return fresh;
   } catch (err) {

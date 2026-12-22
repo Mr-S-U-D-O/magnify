@@ -103,9 +103,17 @@ describe("Seq02 — ResilientSerpProvider fallback", () => {
 
 describe("Seq02 — competitor-verifier Gemini usage tracking", () => {
   const savedKey = process.env["GEMINI_API_KEY"];
-  afterEach(() => {
+  const savedUsageFile = process.env["MAGNIFY_USAGE_FILE"];
+  let tmpUsageDir: string | null = null;
+  afterEach(async () => {
     if (savedKey === undefined) delete process.env["GEMINI_API_KEY"];
     else process.env["GEMINI_API_KEY"] = savedKey;
+    if (savedUsageFile === undefined) delete process.env["MAGNIFY_USAGE_FILE"];
+    else process.env["MAGNIFY_USAGE_FILE"] = savedUsageFile;
+    if (tmpUsageDir) {
+      await fs.rm(tmpUsageDir, { recursive: true, force: true }).catch(() => {});
+      tmpUsageDir = null;
+    }
     setDefaultDnsLookup(null);
     vi.restoreAllMocks();
   });
@@ -113,7 +121,8 @@ describe("Seq02 — competitor-verifier Gemini usage tracking", () => {
   it("records geminiCalls in monthly usage when verifySerpCompetitors calls Gemini", async () => {
     setDefaultDnsLookup(async () => [{ address: "142.250.180.14", family: 4 }]);
     process.env["GEMINI_API_KEY"] = "test-gemini-key-12345";
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mag-seq02-usage-"));
+    tmpUsageDir = await fs.mkdtemp(path.join(os.tmpdir(), "mag-seq02-usage-"));
+    process.env["MAGNIFY_USAGE_FILE"] = path.join(tmpUsageDir, "usage.json");
     const before = await loadMonthlyUsage();
 
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -168,17 +177,17 @@ describe("Seq02 — competitor-verifier Gemini usage tracking", () => {
         },
       ],
       bypassCache: true,
-      cacheDir: tmpDir,
+      cacheDir: tmpUsageDir,
     });
 
     const after = await loadMonthlyUsage();
     expect(after.geminiCalls).toBeGreaterThan(before.geminiCalls);
-    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   });
 });
 
 describe("Seq02 — Single-pass Stage 1 Page Inspection & Competitor OPR reuse", () => {
   afterEach(() => {
+    setDefaultDnsLookup(null);
     vi.restoreAllMocks();
   });
 
@@ -278,7 +287,6 @@ describe("Seq02 — Single-pass Stage 1 Page Inspection & Competitor OPR reuse",
     expect(visSpy).toHaveBeenCalledTimes(1);
     expect(visSpy.mock.calls[0]?.[1]?.page).toBe(fakePage);
     expect(report.modules.visualCapture?.status).toBe("ok");
-    setDefaultDnsLookup(null);
   });
 
   it("omits prospect domain from Stage 3 bulk OPR call when prospectOprResult is already ok", async () => {

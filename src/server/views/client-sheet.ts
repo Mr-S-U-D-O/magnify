@@ -484,11 +484,8 @@ export const DASHBOARD_SHEET_JS = `
       '<td><input class="gsheet-cell-input" data-edit-lead="' + esc(l.id) + '" data-field="ownerNotes" value="' + esc(l.ownerNotes || '') + '" placeholder="Add note..." /></td>' +
       '<td style="white-space:nowrap">' +
         (hasAudit
-          ? '<a class="gsheet-btn" style="text-decoration:none" href="#/audits/' + domainEnc + '">Audit</a> '
-          : '<button type="button" class="gsheet-btn" data-sheet-audit="' + esc(l.normalizedUrl) + '">Run audit</button> ') +
-        (d
-          ? '<span class="badge badge-pass">' + esc(d.stage) + '</span>'
-          : '<button type="button" class="gsheet-btn" data-sheet-deal="' + esc(l.id) + '" data-domain="' + esc(l.registrableDomain) + '">+ Deal</button>') +
+          ? '<a class="gsheet-btn" style="text-decoration:none" href="#/audits/' + domainEnc + '">Open</a>'
+          : '<button type="button" class="gsheet-btn" data-sheet-audit="' + esc(l.normalizedUrl) + '">Run audit</button>') +
       '</td>' +
     '</tr>';
   }
@@ -1117,12 +1114,16 @@ export const DASHBOARD_SHEET_JS = `
     document.querySelectorAll('[data-sheet-publish]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const auditId = btn.getAttribute('data-sheet-publish');
-        const res = await fetch('/api/audits/' + encodeURIComponent(auditId) + '/approve-review', { method: 'POST' });
+        const res = await fetch('/api/audits/' + encodeURIComponent(auditId) + '/toggle-microsite', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: true }),
+        });
         if (res.ok) {
-          showToast('Dossier page published');
+          showToast('Microsite published');
           renderSheetView();
         } else {
-          showToast('Failed to publish dossier page');
+          showToast('Failed to publish microsite');
         }
       });
     });
@@ -1141,30 +1142,6 @@ export const DASHBOARD_SHEET_JS = `
           if (typeof watchBackgroundJob === 'function') watchBackgroundJob(j.job);
         } else {
           showToast('Could not start audit');
-        }
-      });
-    });
-
-    document.querySelectorAll('[data-sheet-deal]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const leadId = btn.getAttribute('data-sheet-deal');
-        const domain = btn.getAttribute('data-domain');
-        const res = await fetch('/api/deals', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            leadId,
-            stage: 'meeting_booked',
-            title: domain + ' Retainer',
-            mrrValueCents: 500000,
-            currency: 'ZAR',
-          }),
-        });
-        if (res.ok) {
-          showToast('Deal added to Pipeline');
-          renderSheetView();
-        } else {
-          showToast('Failed to create deal');
         }
       });
     });

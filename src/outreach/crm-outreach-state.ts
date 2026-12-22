@@ -55,12 +55,9 @@ export async function updateAuditCrmOutreach(
   audit: AuditRecord,
   updater: (prev: CrmOutreachState) => CrmOutreachState,
 ): Promise<CrmOutreachState> {
-  const parsed = parseEvidenceSummary(audit.evidenceSummaryJson);
-  const prev = getCrmOutreachFromAudit(audit);
+  const fresh = (await ports.audits.getById(audit.id)) ?? audit;
+  const prev = getCrmOutreachFromAudit(fresh);
   const next = updater(prev);
-  parsed["crmOutreach"] = next;
-  await ports.audits.update(audit.id, {
-    evidenceSummaryJson: JSON.stringify(parsed),
-  });
+  await ports.audits.patchEvidenceSummary(fresh.id, { crmOutreach: next });
   return next;
 }

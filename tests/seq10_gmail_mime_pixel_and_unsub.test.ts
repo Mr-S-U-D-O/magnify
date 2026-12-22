@@ -24,7 +24,10 @@ import worker from "../src/worker/index.js";
 
 function makeTestEnv() {
   const db = new DatabaseSync(":memory:");
-  db.exec(fsSync.readFileSync(path.resolve(process.cwd(), "migrations/0001_init.sql"), "utf-8"));
+  const migDir = path.resolve(process.cwd(), "migrations");
+  for (const file of fsSync.readdirSync(migDir).filter((f) => f.endsWith(".sql")).sort()) {
+    db.exec(fsSync.readFileSync(path.join(migDir, file), "utf-8"));
+  }
   const wrapStmt = (sql: string, bound: unknown[] = []): D1PreparedStatementLike => ({
     bind: (...values: unknown[]) => wrapStmt(sql, values),
     all: async <T = Record<string, unknown>>() => ({
@@ -37,7 +40,21 @@ function makeTestEnv() {
       return { meta: { changes: Number(res.changes ?? 0) } };
     },
   });
-  const DB: D1DatabaseLike = { prepare: (sql: string) => wrapStmt(sql) };
+  const DB: D1DatabaseLike = {
+    prepare: (sql: string) => wrapStmt(sql),
+    batch: async (stmts) => {
+      const out: Array<{ meta?: { changes?: number } }> = [];
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const s of stmts) out.push(await s.run());
+        db.exec("COMMIT");
+        return out;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
   const ARTIFACTS_BUCKET = {
     put: async () => ({}),
     get: async () => null,
@@ -282,7 +299,7 @@ describe("Seq10 — Tracking Pixel Classification & RFC 8058 Unsubscribe", () =>
     expect(unknownRes.status).toBe(200);
     expect(unknownRes.headers.get("content-length")).toBe("43");
 
-    // 5. One-Click Unsubscribe -> halts pending drafts & adds to suppression_list
+    // 5. GET /unsubscribe/:token returns confirmation form without mutating state (anti-scanner prefetch)
     const oe2 = await ports.outreach.createOutreachEmail({
       campaignId: camp.id,
       stepId: step1.id,
@@ -300,6 +317,21 @@ describe("Seq10 — Tracking Pixel Classification & RFC 8058 Unsubscribe", () =>
       { leadId: lead.id, contactId: contact.id, email: contact.email, operatorId: op.id },
       env.SESSION_HMAC_SECRET,
     );
+    const getUnsubRes = await worker.fetch(
+      new Request(`https://mag.workers.dev/unsubscribe/${unsubToken}`, { method: "GET" }),
+      env,
+    );
+    expect(getUnsubRes.status).toBe(200);
+    expect(getUnsubRes.headers.get("cache-control")).toBe("no-store");
+    expect(getUnsubRes.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    const getHtml = await getUnsubRes.text();
+    expect(getHtml).toContain(`<form method="POST" action="/unsubscribe/${encodeURIComponent(unsubToken)}">`);
+    expect(getHtml).toContain("Confirm unsubscribe");
+    expect((await ports.leads.getById(lead.id))?.lifecycleState).toBe("in_sequence");
+    expect((await ports.outreach.getOutreachEmail(oe2.id))?.status).toBe("pending_approval");
+    expect(await ports.suppression.isSuppressed(op.id, contact.email, lead.registrableDomain)).toBe(false);
+
+    // 6. POST /unsubscribe/:token (RFC 8058 One-Click) halts pending drafts & adds to suppression_list
     const unsubRes = await worker.fetch(
       new Request(`https://mag.workers.dev/unsubscribe/${unsubToken}`, { method: "POST" }),
       env,
@@ -308,5 +340,29 @@ describe("Seq10 — Tracking Pixel Classification & RFC 8058 Unsubscribe", () =>
     expect((await ports.leads.getById(lead.id))?.lifecycleState).toBe("unsubscribed");
     expect((await ports.outreach.getOutreachEmail(oe2.id))?.status).toBe("skipped_halted");
     expect(await ports.suppression.isSuppressed(op.id, contact.email, lead.registrableDomain)).toBe(true);
+
+    // 7. Crafted token with XSS payload in email is HTML-escaped in both GET and POST responses
+    const xssEmail = `attacker+<img src=x onerror=alert(1)>@evil.test`;
+    const xssToken = await createSignedUnsubscribeToken(
+      { leadId: lead.id, contactId: contact.id, email: xssEmail, operatorId: op.id },
+      env.SESSION_HMAC_SECRET,
+    );
+    const xssGetRes = await worker.fetch(
+      new Request(`https://mag.workers.dev/unsubscribe/${xssToken}`, { method: "GET" }),
+      env,
+    );
+    expect(xssGetRes.status).toBe(200);
+    const xssGetBody = await xssGetRes.text();
+    expect(xssGetBody).not.toContain("<img");
+    expect(xssGetBody).toContain("&lt;img src=x onerror=alert(1)&gt;");
+
+    const xssPostRes = await worker.fetch(
+      new Request(`https://mag.workers.dev/unsubscribe/${xssToken}`, { method: "POST" }),
+      env,
+    );
+    expect(xssPostRes.status).toBe(200);
+    const xssPostBody = await xssPostRes.text();
+    expect(xssPostBody).not.toContain("<img");
+    expect(xssPostBody).toContain("&lt;img src=x onerror=alert(1)&gt;");
   });
 });

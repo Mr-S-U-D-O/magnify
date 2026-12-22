@@ -118,7 +118,24 @@ function makeFakeD1(): { db: D1DatabaseLike; rawDb: DatabaseSync } {
       return { meta: { changes: Number(res.changes ?? 0) } };
     },
   });
-  return { db: { prepare: (sql: string) => wrapStmt(sql) }, rawDb };
+  return {
+    db: {
+      prepare: (sql: string) => wrapStmt(sql),
+      batch: async (stmts) => {
+        const out: Array<{ meta?: { changes?: number } }> = [];
+        rawDb.exec("BEGIN IMMEDIATE");
+        try {
+          for (const s of stmts) out.push(await s.run());
+          rawDb.exec("COMMIT");
+          return out;
+        } catch (err) {
+          rawDb.exec("ROLLBACK");
+          throw err;
+        }
+      },
+    },
+    rawDb,
+  };
 }
 
 function makeFakeR2(): { store: Map<string, { data: Uint8Array; contentType?: string }>; bucket: R2BucketLike } {
@@ -836,6 +853,22 @@ describe("V4 Out-of-the-Box Readiness, CRM Sync & O(1) Scalability", () => {
         sqlCount += 1;
         const res = rawDb.prepare(sql).run(...params);
         return { changes: Number(res.changes ?? 0) };
+      },
+      async batch(statements) {
+        const out: Array<{ changes: number }> = [];
+        rawDb.exec("BEGIN IMMEDIATE");
+        try {
+          for (const s of statements) {
+            sqlCount += 1;
+            const res = rawDb.prepare(s.sql).run(...(s.params ?? []));
+            out.push({ changes: Number(res.changes ?? 0) });
+          }
+          rawDb.exec("COMMIT");
+          return out;
+        } catch (err) {
+          rawDb.exec("ROLLBACK");
+          throw err;
+        }
       },
     };
 

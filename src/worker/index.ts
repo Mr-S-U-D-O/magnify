@@ -4,6 +4,7 @@ import { parse as parseDomain } from "tldts";
 import { z } from "zod";
 import { createCloudflareStoragePorts } from "../adapters/cloudflare/d1-repositories.js";
 import { dispatchGitHubAuditWorkflow } from "../adapters/cloudflare/gh-dispatcher.js";
+import { transitionLeadState } from "../core/lifecycle/lead-state-machine.js";
 import type {
   AuditArtifactRecord,
   AuditRecord,
@@ -562,9 +563,9 @@ export function createWorkerApp() {
     const ports = createCloudflareStoragePorts(c.env);
     const op = await ports.operators.ensureDefaultOperator(c.env.OPERATOR_EMAIL);
     const monthKey = new Date().toISOString().slice(0, 7);
-    const [quota, leads, blocklist] = await Promise.all([
+    const [quota, leadsCount, blocklist] = await Promise.all([
       ports.quotas.get(op.id, monthKey),
-      ports.leads.listByOperator(op.id),
+      ports.leads.countByOperator(op.id),
       readR2Json<string[]>(ports, BLOCKLIST_KEY, []),
     ]);
     const hasKey = (val: string | undefined) => Boolean(val?.trim());
@@ -613,7 +614,7 @@ export function createWorkerApp() {
         },
       },
       customBlocklistCount: blocklist.length,
-      savedAuditsCount: leads.filter((l) => Boolean(l.latestAuditId)).length,
+      savedAuditsCount: leadsCount,
       usage: {
         month: quota.month,
         updatedAt: quota.updatedAt,
@@ -833,11 +834,13 @@ export function createWorkerApp() {
       ports.audits.listLatestByOperator(op.id),
     ]);
     const leadById = new Map(leads.map((l) => [l.id, l]));
+    const artifactsByAuditId = await ports.audits.listArtifactsByAuditIds(
+      latestAudits.map((a) => a.id),
+    );
 
-    const audits = await Promise.all(
-      latestAudits.map(async (audit) => {
-        const lead = leadById.get(audit.leadId);
-        const artifacts = await ports.audits.listArtifacts(audit.id);
+    const audits = latestAudits.map((audit) => {
+      const lead = leadById.get(audit.leadId);
+      const artifacts = artifactsByAuditId[audit.id] ?? [];
         const summary = parseEvidenceSummary(audit.evidenceSummaryJson);
         const workflow = summary["workflow"] as { status?: string; note?: string } | undefined;
         const domain = lead?.registrableDomain ?? audit.publicSlug ?? audit.id;
@@ -881,8 +884,7 @@ export function createWorkerApp() {
             | "replied",
           workflowNote: workflow?.note ?? "",
         };
-      }),
-    );
+      });
 
     audits.sort((a, b) => Date.parse(b.auditedAt) - Date.parse(a.auditedAt));
     return c.json({ audits });
@@ -923,7 +925,10 @@ export function createWorkerApp() {
         });
       }
     }
-    await ports.leads.update(lead.id, { lifecycleState: "queued_for_audit" });
+    await transitionLeadState(ports, {
+      leadId: lead.id,
+      toState: "queued_for_audit",
+    });
 
     const { job } = await dispatchRemoteAuditJob(c.env, ports, op, {
       leadId: lead.id,
@@ -998,7 +1003,10 @@ export function createWorkerApp() {
           });
         }
       }
-      await ports.leads.update(lead.id, { lifecycleState: "queued_for_audit" });
+      await transitionLeadState(ports, {
+        leadId: lead.id,
+        toState: "queued_for_audit",
+      });
       const { job } = await dispatchRemoteAuditJob(c.env, ports, op, {
         leadId: lead.id,
         jobType: "full_deep_audit",
@@ -1088,11 +1096,7 @@ export function createWorkerApp() {
       note: body.note.trim(),
       updatedAt: new Date().toISOString(),
     };
-    const summary = parseEvidenceSummary(resolved.audit.evidenceSummaryJson);
-    summary["workflow"] = workflow;
-    await ports.audits.update(resolved.audit.id, {
-      evidenceSummaryJson: JSON.stringify(summary),
-    });
+    await ports.audits.patchEvidenceSummary(resolved.audit.id, { workflow });
 
     return c.json({ ok: true, workflow });
   });

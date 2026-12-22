@@ -2,7 +2,10 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
 import { computeSoloAgencyKpis, type KpiWindow } from "../../analysis/kpi-engine.js";
-import { transitionLeadState } from "../../core/lifecycle/lead-state-machine.js";
+import {
+  InvalidStateTransitionError,
+  transitionLeadState,
+} from "../../core/lifecycle/lead-state-machine.js";
 import type {
   AuditRecord,
   DealRecord,
@@ -385,7 +388,6 @@ export function createOutreachApiRoutes(config: OutreachApiConfig) {
   // --- LEADS SHEET (GOOGLE SHEETS-STYLE CONSOLIDATED VIEW) ---
   app.get("/sheet", async (c) => {
     const { ports, op } = await resolveOp(c);
-    await ports.audits.backfillFromOutputDir();
     await ensureDefaultOutreachSeed(ports, op.id);
 
     const state = c.req.query("state") as LeadLifecycleState | undefined;
@@ -508,13 +510,27 @@ export function createOutreachApiRoutes(config: OutreachApiConfig) {
           await config.onDeleteLeadCleanup(lead.registrableDomain, slugs).catch(() => {});
         }
       } else if (body.action === "run_full_audit") {
-        const updated = await ports.leads.update(id, { lifecycleState: "queued_for_audit" });
+        const updated = await transitionLeadState(ports, {
+          leadId: id,
+          toState: "queued_for_audit",
+        });
         if (config.onRunFullAudit) {
           const started = await config.onRunFullAudit(updated, op, c.env);
           if (started) startedJobs.push(started);
         }
       } else if (body.action === "set_stage" && body.stage) {
-        await ports.leads.update(id, { lifecycleState: body.stage });
+        try {
+          await transitionLeadState(ports, {
+            leadId: id,
+            toState: body.stage,
+            manualOperatorOverride: true,
+          });
+        } catch (err) {
+          if (err instanceof InvalidStateTransitionError) {
+            return c.json({ error: err.message }, 400);
+          }
+          throw err;
+        }
       }
     }
 
@@ -654,12 +670,15 @@ export function createOutreachApiRoutes(config: OutreachApiConfig) {
         metadataJson: JSON.stringify({ step: 1, source: "sheet_crm" }),
         occurredAt: nowIso,
       });
-      await ports.leads.update(lead.id, {
-        lastContactedAt: nowIso,
-        ...(lead.lifecycleState === "audited" || lead.lifecycleState === "ready_for_outreach"
-          ? { lifecycleState: "in_sequence" }
-          : {}),
-      });
+      if (lead.lifecycleState === "audited" || lead.lifecycleState === "ready_for_outreach") {
+        await transitionLeadState(ports, {
+          leadId: lead.id,
+          toState: "in_sequence",
+          lastContactedAt: nowIso,
+        });
+      } else {
+        await ports.leads.update(lead.id, { lastContactedAt: nowIso });
+      }
     } else if (body.emailStatus === "replied") {
       await ports.audits.markReviewed(audit.id);
       await ports.audits.update(audit.id, { micrositeEnabled: true, publicSlug: slug });
@@ -673,9 +692,10 @@ export function createOutreachApiRoutes(config: OutreachApiConfig) {
         metadataJson: JSON.stringify({ source: "sheet_crm" }),
         occurredAt: nowIso,
       });
-      await ports.leads.update(lead.id, {
-        lastRepliedAt: nowIso,
-        lifecycleState: "replied_positive",
+      await transitionLeadState(ports, {
+        leadId: lead.id,
+        toState: "replied_positive",
+        manualOperatorOverride: true,
       });
 
       const contacts = await ports.leads.listContacts(lead.id);
@@ -1020,18 +1040,7 @@ export function createOutreachApiRoutes(config: OutreachApiConfig) {
     }
 
     if (!audit) {
-      await ports.audits.backfillFromOutputDir();
-      audit = await ports.audits.getBySlug(paramId);
-      if (!audit) {
-        const leadByDomain = await ports.leads.getByDomain(op.id, paramId);
-        if (leadByDomain?.latestAuditId) {
-          audit = await ports.audits.getById(leadByDomain.latestAuditId);
-        }
-      }
-    }
-
-    if (!audit) {
-      return c.json({ error: `Audit "${paramId}" could not be found in SQLite or ./output/` }, 404);
+      return c.json({ error: `Audit "${paramId}" could not be found in SQLite.` }, 404);
     }
 
     const lead = await ports.leads.getById(audit.leadId);
@@ -1040,10 +1049,9 @@ export function createOutreachApiRoutes(config: OutreachApiConfig) {
     }
 
     const publicSlug = audit.publicSlug || lead.registrableDomain || audit.id;
-    const summary = parseEvidenceSummary(audit.evidenceSummaryJson);
-    summary["workflow"] = {
+    const workflow = {
       status: "reviewed",
-      note: ((summary["workflow"] as { note?: string } | undefined)?.note) ?? "",
+      note: ((parseEvidenceSummary(audit.evidenceSummaryJson)["workflow"] as { note?: string } | undefined)?.note) ?? "",
       updatedAt: new Date().toISOString(),
     };
 
@@ -1051,8 +1059,8 @@ export function createOutreachApiRoutes(config: OutreachApiConfig) {
     await ports.audits.update(audit.id, {
       micrositeEnabled: true,
       publicSlug,
-      evidenceSummaryJson: JSON.stringify(summary),
     });
+    await ports.audits.patchEvidenceSummary(audit.id, { workflow });
 
     let updatedLead = lead;
     if (lead.lifecycleState === "audited") {
@@ -1089,10 +1097,6 @@ export function createOutreachApiRoutes(config: OutreachApiConfig) {
       if (leadByDomain?.latestAuditId) {
         audit = await ports.audits.getById(leadByDomain.latestAuditId);
       }
-    }
-    if (!audit) {
-      await ports.audits.backfillFromOutputDir();
-      audit = await ports.audits.getBySlug(paramId);
     }
     if (!audit) {
       return c.json({ error: `Audit "${paramId}" not found` }, 404);

@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createLocalStoragePorts } from "../src/adapters/local/local-repositories.js";
 import type { StoragePorts } from "../src/core/ports/repositories.js";
@@ -30,11 +31,13 @@ describe("Seq11 — Draft Scheduler, Operator Notifications, Sent-Detection, Bou
   let step3Id: string;
   let leadId: string;
   let contactId: string;
+  let tmpOutputDir: string;
 
   beforeEach(async () => {
+    tmpOutputDir = fs.mkdtempSync(path.join(os.tmpdir(), "magnify-test-"));
     ports = await createLocalStoragePorts({
       dbPath: ":memory:",
-      outputDir: path.join(process.cwd(), "tmp-test-artifacts"),
+      outputDir: tmpOutputDir,
       operatorEmail: "mosa@agency.co.za",
     });
     const op = await ports.operators.ensureDefaultOperator("mosa@agency.co.za", "Mosa");
@@ -109,6 +112,12 @@ describe("Seq11 — Draft Scheduler, Operator Notifications, Sent-Detection, Bou
       isPrimary: true,
     });
     contactId = contact.id;
+  });
+
+  afterEach(() => {
+    if (tmpOutputDir) {
+      fs.rmSync(tmpOutputDir, { recursive: true, force: true });
+    }
   });
 
   it("static scan: no src/ file ever calls Gmail messages/send or requests gmail.send", () => {

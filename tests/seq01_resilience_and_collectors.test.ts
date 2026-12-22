@@ -2,6 +2,9 @@
  * Sequence 01 — Security (DNS SSRF), Browser Crash/Idle Resilience & Collector Accuracy Fixes.
  * See docs/IMPLEMENTATION_PLAN.md (Sequence 01) and ADR-027.
  */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSocialActivityCacheKey } from "../src/modules/social-activity.js";
 import { WAYBACK_TIMEOUT_MS } from "../src/modules/wayback-history.js";
@@ -17,7 +20,7 @@ import {
   setBrowserIdleTimeoutMs,
   withIsolatedBrowserContext,
 } from "../src/utils/browser.js";
-import { fetchWithTimeout } from "../src/utils/http.js";
+import { fetchWithTimeout, makeModuleResult, runWithCacheAndIsolation } from "../src/utils/http.js";
 import {
   assertSafeResolvedUrl,
   setDefaultDnsLookup,
@@ -219,5 +222,44 @@ describe("Seq01 — Open PageRank dynamic-IP 403 skip", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("forbidden", { status: 403 }));
     const res = await fetchOpenPageRank(["seq01-opr-test.example"], { bypassCache: true });
     expect(res.status).toBe("error");
+  });
+});
+
+describe("Seq01 — Cache isolation & bypassCache disk write guard (R5-07)", () => {
+  const savedCacheDir = process.env["MAGNIFY_CACHE_DIR"];
+  let tmpCacheDir: string | null = null;
+
+  afterEach(() => {
+    if (savedCacheDir === undefined) delete process.env["MAGNIFY_CACHE_DIR"];
+    else process.env["MAGNIFY_CACHE_DIR"] = savedCacheDir;
+    if (tmpCacheDir) {
+      fs.rmSync(tmpCacheDir, { recursive: true, force: true });
+      tmpCacheDir = null;
+    }
+  });
+
+  it("does not write to disk cache when bypassCache is true, and respects MAGNIFY_CACHE_DIR when false", async () => {
+    tmpCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "magnify-cache-test-"));
+    process.env["MAGNIFY_CACHE_DIR"] = tmpCacheDir;
+
+    const bypassRes = await runWithCacheAndIsolation(
+      "test-source",
+      "key-bypass",
+      60_000,
+      true,
+      async (startedAtMs) => makeModuleResult("test-source", "ok", { v: 1 }, startedAtMs),
+    );
+    expect(bypassRes.status).toBe("ok");
+    expect(fs.readdirSync(tmpCacheDir)).toEqual([]);
+
+    const cachedRes = await runWithCacheAndIsolation(
+      "test-source",
+      "key-write",
+      60_000,
+      false,
+      async (startedAtMs) => makeModuleResult("test-source", "ok", { v: 2 }, startedAtMs),
+    );
+    expect(cachedRes.status).toBe("ok");
+    expect(fs.readdirSync(tmpCacheDir)).toContain("test-source");
   });
 });

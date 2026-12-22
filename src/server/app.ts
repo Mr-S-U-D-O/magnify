@@ -856,11 +856,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
           (await options.ports.audits.getBySlug(id)) ??
           (await options.ports.audits.getById(id));
         if (sqlAudit) {
-          const summary = parseEvidenceSummary(sqlAudit.evidenceSummaryJson);
-          summary["workflow"] = workflow;
-          await options.ports.audits.update(sqlAudit.id, {
-            evidenceSummaryJson: JSON.stringify(summary),
-          });
+          await options.ports.audits.patchEvidenceSummary(sqlAudit.id, { workflow });
         }
       }
       return c.json({ ok: true, workflow });

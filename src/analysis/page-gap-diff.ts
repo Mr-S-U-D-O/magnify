@@ -163,8 +163,6 @@ const MARKETPLACE_UTILITY_PREFIXES = [
   "/where-we-operate",
   "/register",
   "/join",
-  "/book",
-  "/booking",
 ];
 
 const GENERIC_NAV_LABELS = new Set(["home", "services", "more", "view all", "learn more", "click here"]);
@@ -205,6 +203,9 @@ export function tokenizeText(raw: string): string[] {
   for (const part of cleaned.split(/\s+/)) {
     if (!part || part.length < 2 || STOP_WORDS.has(part)) continue;
     tokens.push(singularize(part));
+  }
+  if (tokens.length === 0 && /\bservices?\b/.test(cleaned)) {
+    return ["service"];
   }
   return Array.from(new Set(tokens));
 }
@@ -336,9 +337,20 @@ export function computePageGapDiff(
     }
   }
 
-  const isCoveredByProspect = (tokens: string[]): boolean => {
-    if (tokens.length === 0) return true;
-    return prospectTokenSets.some((pTokens) => tokenOverlapRatio(tokens, pTokens) >= 0.6);
+  const isCoveredByProspect = (candidateTokens: string[]): boolean => {
+    if (candidateTokens.length === 0) return true;
+    return prospectTokenSets.some((pTokens) => {
+      if (pTokens.length === 0) return false;
+      const setP = new Set(pTokens);
+      let hits = 0;
+      for (const t of candidateTokens) {
+        if (setP.has(t)) hits += 1;
+      }
+      if (candidateTokens.length >= 2) {
+        return hits / candidateTokens.length >= 0.6;
+      }
+      return hits >= 1 && jaccardSimilarity(candidateTokens, pTokens).jaccard >= 0.5;
+    });
   };
 
   interface Cluster {

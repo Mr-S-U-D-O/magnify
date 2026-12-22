@@ -12,9 +12,10 @@ import type {
   VisualAssetFile,
   VisualCaptureData,
 } from "../types/audit.js";
-import { withIsolatedBrowserContext } from "../utils/browser.js";
+import { installSsrfRouteGuard, withIsolatedBrowserContext } from "../utils/browser.js";
 import { makeModuleResult } from "../utils/http.js";
-import { assertSafePublicUrl, assertSafeResolvedUrl } from "../utils/url.js";
+import { assertSafeResolvedUrl } from "../utils/url.js";
+import { detectWafChallenge } from "./browser-recon.js";
 
 const SOURCE = "visualCapture";
 const MAX_JPEG_BYTES = 350 * 1024;
@@ -77,14 +78,15 @@ async function dismissCookieBannersSafely(page: Page): Promise<void> {
   await page.evaluate("window.__name = window.__name || function(t){return t};").catch(() => {});
   await page
     .evaluate(() => {
-      const btnTexts = /^(accept all|accept|agree|got it|ok|allow all|dismiss|close)$/i;
+      const btnTexts =
+        /^(accept all|accept all cookies|accept & continue|accept and continue|allow all|allow cookies|i accept|i agree|accept|agree|got it|ok|dismiss|close)$/i;
       const candidates = Array.from(
         document.querySelectorAll(
-          '[id*="cookie" i] button, [class*="cookie" i] button, [id*="consent" i] button, [class*="consent" i] button, [aria-label*="close" i]',
+          '[id*="cookie" i] button, [id*="cookie" i] [role="button"], [id*="cookie" i] a, [class*="cookie" i] button, [class*="cookie" i] [role="button"], [class*="cookie" i] a, [id*="consent" i] button, [id*="consent" i] [role="button"], [id*="consent" i] a, [class*="consent" i] button, [class*="consent" i] [role="button"], [class*="consent" i] a, [aria-label*="close" i]',
         ),
       ) as HTMLElement[];
       for (const el of candidates) {
-        const txt = (el.textContent ?? "").trim();
+        const txt = (el.textContent ?? "").replace(/\s+/g, " ").trim();
         if (btnTexts.test(txt) || el.getAttribute("aria-label")?.toLowerCase().includes("close")) {
           el.click();
           break;
@@ -93,6 +95,38 @@ async function dismissCookieBannersSafely(page: Page): Promise<void> {
     })
     .catch(() => {});
   await page.waitForTimeout(150);
+}
+
+async function detectVisualObstructionOrBlank(page: Page): Promise<string | undefined> {
+  return page
+    .evaluate(() => {
+      const vw = window.innerWidth || 1440;
+      const vh = window.innerHeight || 900;
+      const visibleTextLen = (document.body?.innerText ?? "").replace(/\s+/g, " ").trim().length;
+      const hasMedia =
+        document.querySelectorAll("img, svg, video, canvas").length > 0;
+      if (visibleTextLen < 20 && !hasMedia) {
+        return "Page rendered blank or near-empty (<20 visible chars, zero media elements)";
+      }
+
+      const centerEl = document.elementFromPoint(Math.floor(vw / 2), Math.floor(vh / 2));
+      if (centerEl && centerEl !== document.body && centerEl !== document.documentElement) {
+        let cur: HTMLElement | null = centerEl as HTMLElement;
+        while (cur && cur !== document.body) {
+          const style = window.getComputedStyle(cur);
+          if (style.position === "fixed" || style.position === "sticky") {
+            const rect = cur.getBoundingClientRect();
+            const areaRatio = (rect.width * rect.height) / (vw * vh);
+            if (areaRatio >= 0.45 && !cur.querySelector("main, header, nav, h1")) {
+              return `Large fixed overlay (${Math.round(areaRatio * 100)}% of viewport) still covering center`;
+            }
+          }
+          cur = cur.parentElement;
+        }
+      }
+      return undefined;
+    })
+    .catch(() => undefined);
 }
 
 interface PinCandidate {
@@ -441,6 +475,7 @@ export async function captureVisualsOnPage(
   // 1. Clean Desktop Hero (1440x900)
   await page.setViewportSize({ width: 1440, height: 900 });
   await preparePageForVisualScreenshot(page);
+  const captureWarning = await detectVisualObstructionOrBlank(page);
   const desktopHero = await saveCompressedJpeg(page, path.join(assetsDir, "desktop-hero.jpg"));
 
   // 2. Build deterministic pins
@@ -531,6 +566,7 @@ export async function captureVisualsOnPage(
     mobileAnnotated,
     crops,
     annotations,
+    ...(captureWarning ? { captureWarning } : {}),
   };
 }
 
@@ -557,6 +593,7 @@ export async function runVisualCapture(
       return await withIsolatedBrowserContext(async (context) => {
         const page = await context.newPage();
         page.setDefaultTimeout(TIMEOUT_MS);
+        await installSsrfRouteGuard(page);
         await assertSafeResolvedUrl(target.normalizedUrl);
         const res = await page.goto(target.normalizedUrl, {
           waitUntil: "domcontentloaded",
@@ -587,7 +624,7 @@ export async function runVisualCapture(
 }
 
 /**
- * Captures Competitor #1 desktop + mobile hero screenshots directly from an
+ * Captures Competitor #1 desktop hero screenshot directly from an
  * already-open Playwright `Page` (single-pass reuse inside `benchmarkCompetitors`).
  */
 export async function saveCompetitor1ScreenshotsFromPage(
@@ -596,7 +633,6 @@ export async function saveCompetitor1ScreenshotsFromPage(
   outputDir?: string,
 ): Promise<{
   competitor1Desktop?: VisualAssetFile;
-  competitor1Mobile?: VisualAssetFile;
 }> {
   try {
     const assetsDir = resolveAssetsDir(auditId, outputDir);
@@ -608,22 +644,19 @@ export async function saveCompetitor1ScreenshotsFromPage(
       path.join(assetsDir, "competitor1-desktop.jpg"),
     );
 
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForTimeout(150);
-    const competitor1Mobile = await saveCompressedJpeg(
-      page,
-      path.join(assetsDir, "competitor1-mobile.jpg"),
+    return { competitor1Desktop };
+  } catch (err) {
+    console.warn(
+      "[visualCapture] saveCompetitor1ScreenshotsFromPage failed:",
+      err instanceof Error ? err.message : String(err),
     );
-
-    return { competitor1Desktop, competitor1Mobile };
-  } catch {
     return {};
   }
 }
 
 /**
- * Captures Competitor #1 desktop + mobile hero screenshots inside an existing BrowserContext
- * (or a fresh isolated context if none provided). Non-fatal on error.
+ * Captures Competitor #1 desktop hero screenshot inside an existing BrowserContext
+ * (or a fresh isolated context if none provided), aborting if blocked by WAF/HTTP>=400.
  */
 export async function captureCompetitor1Screenshots(
   auditId: string,
@@ -631,7 +664,6 @@ export async function captureCompetitor1Screenshots(
   options: { outputDir?: string; context?: BrowserContext } = {},
 ): Promise<{
   competitor1Desktop?: VisualAssetFile;
-  competitor1Mobile?: VisualAssetFile;
 }> {
   try {
     await assertSafeResolvedUrl(competitorUrl);
@@ -639,9 +671,23 @@ export async function captureCompetitor1Screenshots(
     const runInContext = async (ctx: BrowserContext) => {
       const page = await ctx.newPage();
       page.setDefaultTimeout(15_000);
+      await installSsrfRouteGuard(page);
       try {
         await page.setViewportSize({ width: 1440, height: 900 });
-        await page.goto(competitorUrl, { waitUntil: "domcontentloaded", timeout: 14_000 });
+        const res = await page.goto(competitorUrl, {
+          waitUntil: "domcontentloaded",
+          timeout: 14_000,
+        });
+        const status = res?.status() ?? 0;
+        const headers = res?.headers() ?? {};
+        const html = await page.content().catch(() => "");
+        const waf = detectWafChallenge(status, html, headers);
+        if (!res || status >= 400 || waf.blocked) {
+          console.warn(
+            `[visualCapture] Skipping Competitor #1 screenshot for ${competitorUrl}: ${waf.reason ?? `HTTP ${status}`}`,
+          );
+          return {};
+        }
         await assertSafeResolvedUrl(page.url());
         await page.waitForLoadState("networkidle", { timeout: 3_000 }).catch(() => {});
         return await saveCompetitor1ScreenshotsFromPage(page, auditId, options.outputDir);
@@ -654,7 +700,11 @@ export async function captureCompetitor1Screenshots(
       return await runInContext(options.context);
     }
     return await withIsolatedBrowserContext(runInContext);
-  } catch {
+  } catch (err) {
+    console.warn(
+      `[visualCapture] captureCompetitor1Screenshots failed for ${competitorUrl}:`,
+      err instanceof Error ? err.message : String(err),
+    );
     return {};
   }
 }

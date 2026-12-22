@@ -88,14 +88,14 @@ export function resolveBusinessScope(params: {
   const br = params.browserRecon;
   if (br) {
     const ecomCms = br.cmsAndStack.some((s) => /shopify|woocommerce/i.test(s));
-    const hasCartOrShopNav = br.navLinks.some((n) =>
-      /\b(shop|store|cart|checkout|collection)\b/i.test(`${n.label} ${n.path}`),
+    const hasCartOrCheckoutNav = br.navLinks.some((n) =>
+      /\b(cart|checkout|add[-_ ]to[-_ ]cart|basket)\b/i.test(`${n.label} ${n.path}`),
     );
-    if (ecomCms || (hasCartOrShopNav && !params.city?.trim())) {
+    if (ecomCms || (hasCartOrCheckoutNav && !params.city?.trim())) {
       return "national_ecommerce";
     }
-    const hasProductSchema = br.schemaTypes.some((t) => /product|store|offer/i.test(t));
-    if (hasProductSchema && !params.city?.trim()) {
+    const hasStrongStoreSchema = br.schemaTypes.some((t) => /^(product|onlinestore|store)$/i.test(t));
+    if (hasStrongStoreSchema && hasCartOrCheckoutNav && !params.city?.trim()) {
       return "national_ecommerce";
     }
   }

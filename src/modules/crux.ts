@@ -105,15 +105,31 @@ export async function runCrux(
       const recordUrl = `https://chromeuxreport.googleapis.com/v1/records:queryRecord?key=${encodeURIComponent(apiKey)}`;
       const historyUrl = `https://chromeuxreport.googleapis.com/v1/records:queryHistoryRecord?key=${encodeURIComponent(apiKey)}`;
 
-      const recordRes = await fetchWithTimeout(
-        recordUrl,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body,
-        },
-        TIMEOUT_MS,
-      );
+      const [recordSettled, histSettled] = await Promise.allSettled([
+        fetchWithTimeout(
+          recordUrl,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body,
+          },
+          TIMEOUT_MS,
+        ),
+        fetchWithTimeout(
+          historyUrl,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body,
+          },
+          TIMEOUT_MS,
+        ),
+      ]);
+
+      if (recordSettled.status === "rejected") {
+        throw recordSettled.reason;
+      }
+      const recordRes = recordSettled.value;
 
       if (recordRes.status === 404) {
         return makeModuleResult<CruxData>(SOURCE, "insufficient_data", null, startedAtMs, {
@@ -141,24 +157,15 @@ export async function runCrux(
       const cls: CruxMetric = { p75: clsVal, rating: rateCls(clsVal) };
 
       let trend6Months: CruxTrend = "unknown";
-      try {
-        const histRes = await fetchWithTimeout(
-          historyUrl,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body,
-          },
-          TIMEOUT_MS,
-        );
-        if (histRes.ok) {
-          const histJson = (await histRes.json()) as CruxHistoryResponse;
+      if (histSettled.status === "fulfilled" && histSettled.value.ok) {
+        try {
+          const histJson = (await histSettled.value.json()) as CruxHistoryResponse;
           trend6Months = computeTrend(
             histJson.record?.metrics?.largest_contentful_paint?.percentilesTimeseries?.p75s,
           );
+        } catch {
+          trend6Months = "unknown";
         }
-      } catch {
-        // Non-fatal if history call fails
       }
 
       return makeModuleResult<CruxData>(

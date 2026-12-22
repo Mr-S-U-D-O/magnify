@@ -11,7 +11,7 @@ import {
   type FullAuditReport,
 } from "../orchestrator/full-audit.js";
 import { buildFullAuditEvidenceSummary } from "../outreach/crm-sync-logic.js";
-import { computeIcpFit } from "../scoring/icp-fit.js";
+import { computeIcpFitFromReport } from "../scoring/icp-fit.js";
 import { closeBrowser } from "../utils/browser.js";
 import { signRunnerPayload } from "../utils/hmac.js";
 
@@ -245,23 +245,11 @@ export async function executeRemoteJob(options: {
     );
 
     const v3 = finalReport.v3HealthScore;
-    const icp = v3
-      ? computeIcpFit({
-          modules: finalReport.stage1.modules,
-          v3HealthScore: v3,
-          brandReputation: finalReport.stage2.brandReputation,
-          pageGapCount: finalReport.stage3.pageGapDiff.gaps.length,
-          prospectGoogleRank: finalReport.stage2.selection.prospectRanks.googleRank,
-        })
-      : null;
+    const icp = v3 ? computeIcpFitFromReport(finalReport) : null;
 
     const summaryObj = buildFullAuditEvidenceSummary(finalReport);
     const discoveredContacts =
-      (
-        finalReport.stage1.modules as unknown as {
-          contactDiscovery?: { data?: { contacts?: DiscoveredContact[] } };
-        }
-      ).contactDiscovery?.data?.contacts ?? [];
+      finalReport.stage1.modules.contactDiscovery?.data?.contacts ?? [];
 
     await signedRequest(
       controlPlaneUrl,

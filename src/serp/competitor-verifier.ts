@@ -209,6 +209,11 @@ export function evaluateCandidateDeterministically(
 
   const overlapRatio = uniqueProspectTokens.length > 0 ? hits / Math.min(4, uniqueProspectTokens.length) : 0;
   let score = Math.round(overlapRatio * 75) + (cand.googleRank !== null ? 20 : 0);
+  if (prospect.city && text.includes(prospect.city.toLowerCase())) {
+    score += 8;
+  } else if (prospect.country?.toLowerCase() === "za" && cand.domain.toLowerCase().endsWith(".co.za")) {
+    score += 5;
+  }
   score = Math.max(10, Math.min(95, score));
 
   if (score >= 70) {

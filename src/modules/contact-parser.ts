@@ -30,12 +30,15 @@ export interface ExtractedPhoneInfo {
 const EMAIL_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,14}\b/g;
 const ASSET_SUFFIX_RE = /\.(png|jpe?g|webp|gif|svg|css|js|woff2?|ico|mp4|pdf)$/i;
 const SYSTEM_EMAIL_LOCAL_RE =
-  /^(noreply|no-reply|donotreply|mailer-daemon|postmaster|bounce|notifications?)$/i;
+  /^(noreply|no-reply|donotreply|mailer-daemon|postmaster|bounce|notifications?|dmarc)$/i;
 const SYSTEM_EMAIL_DOMAIN_RE = /(sentry\.io|wixpress\.com|example\.com|test\.com|localhost)$/i;
+const DECISION_MAKER_LOCAL_RE = /^(founder|owner|director|ceo|md|partner)$/i;
+const OPERATIONAL_INBOX_RE =
+  /^(newsletter|webmaster|wordpress|wp|billing|accounts|invoices|careers|jobs|hr|privacy|legal|abuse|security|hostmaster|support|help)$/i;
 const ROLE_INBOX_RE =
-  /^(sales|hello|hi|team|support|bookings?|enquiries|inquiries|quotes?|marketing|growth|founder|ceo)$/i;
+  /^(sales|hello|hi|team|bookings?|enquiries|inquiries|quotes?|marketing|growth|founder|owner|director|ceo|md|partner)$/i;
 const GENERIC_INBOX_RE =
-  /^(info|admin|contact|office|mail|reception|general|accounts|billing)$/i;
+  /^(info|admin|contact|office|mail|reception|general|newsletter|webmaster|wordpress|wp|billing|accounts|invoices|careers|jobs|hr|privacy|legal|abuse|security|hostmaster|support|help)$/i;
 
 const GENERIC_LINK_NAMES = new Set([
   "us",
@@ -81,6 +84,15 @@ export function classifyEmailType(email: string): ContactEmailType {
   if (ROLE_INBOX_RE.test(local)) return "role_inbox";
   if (GENERIC_INBOX_RE.test(local)) return "generic_info";
   return "named_personal";
+}
+
+export function getEmailPriorityRank(email: string, emailType?: ContactEmailType): number {
+  const local = (email.split("@")[0] ?? "").trim().toLowerCase();
+  const type = emailType ?? classifyEmailType(email);
+  if (type === "named_personal" || DECISION_MAKER_LOCAL_RE.test(local)) return 0;
+  if (OPERATIONAL_INBOX_RE.test(local)) return 3;
+  if (type === "role_inbox") return 1;
+  return 2;
 }
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
@@ -390,6 +402,6 @@ export function discoverContactsFromHtml(
   }
 
   return Array.from(found.values()).sort(
-    (a, b) => PRIORITY_RANK[a.emailType] - PRIORITY_RANK[b.emailType],
+    (a, b) => getEmailPriorityRank(a.email, a.emailType) - getEmailPriorityRank(b.email, b.emailType),
   );
 }

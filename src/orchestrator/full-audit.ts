@@ -1,4 +1,5 @@
 import path from "node:path";
+import { hasEntitySchema } from "../constants/schema-types.js";
 import { runDecisionEngine } from "../analysis/decision-engine.js";
 import { computePageGapDiff, type PageGapDiffResult } from "../analysis/page-gap-diff.js";
 import { addCustomBlockedDomain } from "../constants/directory-blocklist.js";
@@ -142,8 +143,6 @@ export interface FullAuditReport {
   stage4?: Stage4SynthesisResult;
 }
 
-const ENTITY_SCHEMAS = new Set(["LocalBusiness", "Organization", "ProfessionalService"]);
-
 function naDisplay(status: ModuleStatus, kind?: "opr"): string {
   if (status === "ok") return "N/A";
   if (status === "insufficient_data") return kind === "opr" ? "Unranked" : "Low data";
@@ -169,8 +168,8 @@ function buildMatrixRowForBundle(
   const { browserRecon: br, pagespeed: psi, sitemapAiReadiness: sm, dnsHygiene: dns, mdnObservatory: mdn } = b;
   const mobPerf = psi.status === "ok" ? psi.data?.mobile?.scores.performance ?? null : null;
   const mobLcp = psi.status === "ok" ? psi.data?.mobile?.vitals.lcpDisplay ?? null : null;
-  const hasEntitySchema =
-    br.status === "ok" && br.data ? br.data.schemaTypes.some((t) => ENTITY_SCHEMAS.has(t)) : null;
+  const hasEntitySchemaFlag =
+    br.status === "ok" && br.data ? hasEntitySchema(br.data.schemaTypes) : null;
 
   return {
     domain: b.candidate.domain,
@@ -213,8 +212,8 @@ function buildMatrixRowForBundle(
       status: br.status,
     },
     hasLocalOrOrgSchema: {
-      value: hasEntitySchema,
-      display: hasEntitySchema !== null ? (hasEntitySchema ? "Yes" : "No") : naDisplay(br.status),
+      value: hasEntitySchemaFlag,
+      display: hasEntitySchemaFlag !== null ? (hasEntitySchemaFlag ? "Yes" : "No") : naDisplay(br.status),
       status: br.status,
     },
     daysSinceLastUpdate: {
@@ -654,7 +653,9 @@ export async function swapCompetitorAndRecompile(
       });
     }
 
-    const updatedPageGap = computePageGapDiff(report.stage1, existingCompetitors);
+    const updatedPageGap = computePageGapDiff(report.stage1, existingCompetitors, {
+      country: report.stage2?.query?.country,
+    });
 
     // Refresh Competitor #1 screenshots if slot #0 changed or was replaced
     const effectiveAuditId = params.auditId ?? report.stage1.target.registrableDomain;
@@ -812,17 +813,7 @@ export async function runFullAudit(
                   bypassCache,
                 }),
           ]);
-          let gFinal = g0;
-          if (gFinal.status !== "ok" && serpRes.fallbackProvider) {
-            gFinal = await serpRes.fallbackProvider.search({
-              engine: "google",
-              query: qStr,
-              country: queryInfo.country,
-              location: queryInfo.businessScope === "local" ? queryInfo.city : undefined,
-              bypassCache,
-            });
-          }
-          return { gFinal, b0 };
+          return { gFinal: g0, b0 };
         }),
       );
 
@@ -842,7 +833,32 @@ export async function runFullAudit(
       manualCompetitors: options.competitors,
     });
 
+    const businessName =
+      stage1.modules.uxCroBrand?.data?.brandProfile.businessName ??
+      stage1.target.registrableDomain;
+
+    const brandReputationPromise: Promise<ModuleResult<BrandReputationData>> = serpRes.provider
+      ? runBrandReputationRecon(stage1.target, {
+          bypassCache,
+          businessName,
+          city: options.city,
+          country: queryInfo.country,
+          serpProvider: serpRes.provider,
+          commercialGoogleSerp: googleSerp.data,
+          selectedCompetitors: pool.manualSelected ?? [],
+          sitemapUrlCount: stage1.modules.sitemapAiReadiness.data?.totalUrlsSampled ?? null,
+          skipIndexQuery: Boolean(
+            options.leanSerpMode && stage1.modules.sitemapAiReadiness.data?.sitemapFound,
+          ),
+        })
+      : Promise.resolve(
+          makeModuleResult<BrandReputationData>("brandReputation", "skipped", null, Date.now(), {
+            reason: serpRes.reason ?? "No SERP provider configured",
+          }),
+        );
+
     let selection: CompetitorSelectionResult;
+    let brandReputation: ModuleResult<BrandReputationData>;
     if (pool.manualSelected) {
       selection = {
         prospectRanks: pool.prospectRanks,
@@ -850,20 +866,27 @@ export async function runFullAudit(
         backupCandidates: [],
         filteredOut: [],
       };
+      brandReputation = await brandReputationPromise;
     } else {
       const prospectProfile = buildProspectProfile({
         domain: stage1.target.registrableDomain,
         browserRecon: stage1.modules.browserRecon.data,
         businessScope: queryInfo.businessScope,
         targetQuery: queryInfo.primaryQuery,
+        city: queryInfo.city,
+        country: queryInfo.country,
       });
 
-      const verified = await verifySerpCompetitors({
-        prospect: prospectProfile,
-        candidates: pool.candidatesForVerification,
-        noAi: Boolean(options.noAi),
-        bypassCache,
-      });
+      const [verified, brandRepRes] = await Promise.all([
+        verifySerpCompetitors({
+          prospect: prospectProfile,
+          candidates: pool.candidatesForVerification,
+          noAi: Boolean(options.noAi),
+          bypassCache,
+        }),
+        brandReputationPromise,
+      ]);
+      brandReputation = brandRepRes;
 
       const toCandidate = (
         item: (typeof verified.kept)[number],
@@ -886,30 +909,20 @@ export async function runFullAudit(
         serpCandidatesLog: verified.log,
         ...(verified.reviewWarning ? { reviewWarning: verified.reviewWarning } : {}),
       };
-    }
 
-    // Stage 2b: Brand Reputation, GBP Reviews & Index Coverage + Social & Paid Ad Signals
-    const businessName =
-      stage1.modules.uxCroBrand?.data?.brandProfile.businessName ??
-      stage1.target.registrableDomain;
-
-    const brandReputation: ModuleResult<BrandReputationData> = serpRes.provider
-      ? await runBrandReputationRecon(stage1.target, {
-          bypassCache,
-          businessName,
-          city: options.city,
-          country: queryInfo.country,
-          serpProvider: serpRes.provider,
-          commercialGoogleSerp: googleSerp.data,
-          selectedCompetitors: selection.selectedCompetitors,
-          sitemapUrlCount: stage1.modules.sitemapAiReadiness.data?.totalUrlsSampled ?? null,
-          skipIndexQuery: Boolean(
-            options.leanSerpMode && stage1.modules.sitemapAiReadiness.data?.sitemapFound,
-          ),
-        })
-      : makeModuleResult<BrandReputationData>("brandReputation", "skipped", null, Date.now(), {
-          reason: serpRes.reason ?? "No SERP provider configured",
+      if (brandReputation.data) {
+        const commercialLocal = googleSerp.data?.localPack ?? [];
+        brandReputation.data.competitorReviews = selection.selectedCompetitors.map((comp) => {
+          const match = commercialLocal.find((lp) => lp.domain === comp.domain);
+          return {
+            domain: comp.domain,
+            title: match?.title ?? comp.domain,
+            rating: match?.rating ?? null,
+            reviewCount: match?.reviews ?? null,
+          };
         });
+      }
+    }
 
     if (
       brandReputation.status === "ok" &&
@@ -979,13 +992,15 @@ export async function runFullAudit(
       Object.assign(stage1.modules.visualCapture.data, comp1Visuals);
     }
 
-    const pageGapDiff = computePageGapDiff(stage1, benchmark.bundles);
+    const pageGapDiff = computePageGapDiff(stage1, benchmark.bundles, {
+      country: queryInfo.country,
+    });
 
     const v3HealthScore = computeV3HealthScore({
       modules: stage1.modules,
       brandReputation,
-      prospectGoogleRank: selection.prospectRanks.googleRank,
-      prospectBingRank: selection.prospectRanks.bingRank,
+      prospectGoogleRank: googleSerp.status === "ok" ? selection.prospectRanks.googleRank : undefined,
+      prospectBingRank: bingSerp.status === "ok" ? selection.prospectRanks.bingRank : undefined,
       pageGapCount: pageGapDiff.gaps.length,
     });
     stage1.v3HealthScore = v3HealthScore;
@@ -996,7 +1011,7 @@ export async function runFullAudit(
       v3HealthScore,
       brandReputation,
       pageGapDiff,
-      prospectGoogleRank: selection.prospectRanks.googleRank,
+      prospectGoogleRank: googleSerp.status === "ok" ? selection.prospectRanks.googleRank : undefined,
       competitorCount: selection.selectedCompetitors.length,
     });
 

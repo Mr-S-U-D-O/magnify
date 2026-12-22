@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { computeAuditDeltaFromSummary } from "../../analysis/audit-delta.js";
 import { transitionLeadState } from "../../core/lifecycle/lead-state-machine.js";
 import type {
   AuditArtifactRecord,
@@ -299,6 +300,45 @@ export function createInternalRunnerRoutes(options: {
     }
 
     if (job.auditId) {
+      let deltaJson = body.deltaVsPreviousJson ?? null;
+      if (!deltaJson && job.leadId && (body.v3HealthScore ?? body.v2HealthScore) != null) {
+        const priorAudits = await ports.audits.listByLead(job.leadId);
+        const prevAudit = priorAudits.find((a) => a.id !== job.auditId && a.status === "completed");
+        if (prevAudit) {
+          let currSummary: Record<string, unknown> = {};
+          if (body.evidenceSummaryJson) {
+            try {
+              currSummary = JSON.parse(body.evidenceSummaryJson) as Record<string, unknown>;
+            } catch {
+              currSummary = {};
+            }
+          }
+          const currLcpSec =
+            typeof currSummary["mobileLcpSeconds"] === "number"
+              ? (currSummary["mobileLcpSeconds"] as number)
+              : null;
+          const delta = computeAuditDeltaFromSummary(
+            {
+              v3HealthScore: (body.v3HealthScore ?? body.v2HealthScore)!,
+              mobileLcpMs: currLcpSec !== null ? Math.round(currLcpSec * 1000) : null,
+              dmarcStatus:
+                typeof currSummary["dmarcStatus"] === "string"
+                  ? (currSummary["dmarcStatus"] as string)
+                  : null,
+              googleRank:
+                typeof currSummary["googleRank"] === "number"
+                  ? (currSummary["googleRank"] as number)
+                  : null,
+            },
+            {
+              v3HealthScore: prevAudit.v3HealthScore ?? prevAudit.v2HealthScore,
+              evidenceSummaryJson: prevAudit.evidenceSummaryJson,
+            },
+          );
+          if (delta) deltaJson = JSON.stringify(delta);
+        }
+      }
+
       await ports.audits.update(job.auditId, {
         status: "completed",
         v2HealthScore: body.v2HealthScore ?? null,
@@ -307,7 +347,7 @@ export function createInternalRunnerRoutes(options: {
         archetypeId: body.archetypeId ?? null,
         topCompetitorDomain: body.topCompetitorDomain ?? null,
         evidenceSummaryJson: body.evidenceSummaryJson ?? null,
-        deltaVsPreviousJson: body.deltaVsPreviousJson ?? null,
+        deltaVsPreviousJson: deltaJson,
         durationMs: body.durationMs ?? null,
         micrositeEnabled: true,
         reviewedByOperatorAt: nowIso,

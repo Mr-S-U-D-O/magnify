@@ -1,3 +1,5 @@
+import { hasEntitySchema } from "../constants/schema-types.js";
+import { buildLlmsTxt } from "../lead-magnet/fix-pack.js";
 import type { PageGapDiffResult } from "./page-gap-diff.js";
 import type {
   BrandReputationData,
@@ -198,20 +200,26 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
     });
   }
 
-  // 3. DMARC Email Deliverability
-  if (dns && dns.dmarcStatus === "missing") {
+  // 3. DMARC Email Deliverability (missing or monitoring-only p=none)
+  if (dns && (dns.dmarcStatus === "missing" || dns.dmarcStatus === "monitoring_only")) {
+    const isMonitoring = dns.dmarcStatus === "monitoring_only";
+    const defaultValue = isMonitoring
+      ? `v=DMARC1; p=quarantine; pct=25; rua=mailto:dmarc@${input.target.registrableDomain}; adkim=r; aspf=r`
+      : `v=DMARC1; p=none; rua=mailto:dmarc@${input.target.registrableDomain}; adkim=r; aspf=r`;
     rawOpps.push({
       id: "opp-dmarc",
       pillar: "securityEmailAiReadiness",
-      title: "Add DMARC Email Protection to Stop Spoofing & Spam Placement",
-      evidence: `DMARC record is missing on ${input.target.registrableDomain} (Email host: ${dns.emailHost}).`,
+      title: isMonitoring
+        ? "Upgrade DMARC Policy from Monitoring (p=none) to Quarantine"
+        : "Add DMARC Email Protection to Stop Spoofing & Spam Placement",
+      evidence: isMonitoring
+        ? `DMARC on ${input.target.registrableDomain} is monitoring-only (p=none); spoofing is not yet blocked (Email host: ${dns.emailHost}).`
+        : `DMARC record is missing on ${input.target.registrableDomain} (Email host: ${dns.emailHost}).`,
       clientImpact: "Protects your client quotes, invoices, and replies from landing in spam folders.",
-      impactScore: 8,
+      impactScore: isMonitoring ? 7 : 8,
       effortScore: 2,
       estimatedTime: "15 minutes",
-      copyPasteSnippet: dns.recommendedDmarcRecord
-        ? `_dmarc.${input.target.registrableDomain} TXT "${dns.recommendedDmarcRecord}"`
-        : `_dmarc.${input.target.registrableDomain} TXT "v=DMARC1; p=none; rua=mailto:admin@${input.target.registrableDomain}"`,
+      copyPasteSnippet: dns.recommendedDmarcRecord ?? defaultValue,
     });
   }
 
@@ -299,21 +307,78 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
   }
 
   // 9. AI Search Readiness & Entity Schema
-  const hasEntitySchema =
-    br?.schemaTypes.some((t) =>
-      ["LocalBusiness", "Organization", "ProfessionalService", "Store"].includes(t),
-    ) ?? false;
-  if ((sm && !sm.hasLlmsTxt) || !hasEntitySchema) {
+  const entitySchemaPresent = hasEntitySchema(br?.schemaTypes);
+  const blockedAiBots = sm?.aiBotPolicy.allBlockedCount ?? 0;
+  if ((sm && (!sm.hasLlmsTxt || blockedAiBots > 0)) || !entitySchemaPresent) {
+    const llmsPaths = br?.navLinks.map((n) => n.path).filter(Boolean) ?? [];
     rawOpps.push({
       id: "opp-ai-readiness",
       pillar: "securityEmailAiReadiness",
-      title: "Add Entity Schema & llms.txt for ChatGPT, Perplexity & Google AI",
-      evidence: `Entity Schema: ${hasEntitySchema ? "Present" : "Missing"}, llms.txt: ${sm?.hasLlmsTxt ? "Present" : "Missing"}.`,
+      title:
+        blockedAiBots > 0
+          ? "Unblock AI Search Crawlers & Add Entity Schema / llms.txt"
+          : "Add Entity Schema & llms.txt for ChatGPT, Perplexity & Google AI",
+      evidence: `Entity Schema: ${entitySchemaPresent ? "Present" : "Missing"}, llms.txt: ${sm?.hasLlmsTxt ? "Present" : "Missing"}${blockedAiBots > 0 ? `, AI bots blocked: ${blockedAiBots}` : ""}.`,
       clientImpact: "Helps AI search engines accurately cite and recommend your business.",
-      impactScore: 6,
+      impactScore: blockedAiBots > 0 ? 7 : 6,
       effortScore: 3,
       estimatedTime: "1–2 hours",
-      copyPasteSnippet: `# ${input.target.registrableDomain} llms.txt\n> ${ux?.brandProfile.businessName ?? input.target.registrableDomain}\n\n## Core Pages\n- ${input.target.origin}/`,
+      copyPasteSnippet: buildLlmsTxt({
+        domain: input.target.registrableDomain,
+        origin: input.target.origin,
+        businessName: ux?.brandProfile.businessName ?? input.target.registrableDomain,
+        primaryOfferingSummary: ux?.brandProfile.primaryOfferingSummary ?? null,
+        commercialPaths: llmsPaths,
+      }),
+    });
+  }
+
+  // 9b. Mobile UX / Broken Images / On-Page Technical Hygiene
+  if (ux && (ux.croAudit.mobileHorizontalOverflow || ux.croAudit.smallTapTargetsCount > 2 || ux.croAudit.brokenImagesCount > 0)) {
+    const uxIssues: string[] = [];
+    if (ux.croAudit.mobileHorizontalOverflow) uxIssues.push("mobile horizontal overflow");
+    if (ux.croAudit.smallTapTargetsCount > 2) uxIssues.push(`${ux.croAudit.smallTapTargetsCount} cramped tap targets`);
+    if (ux.croAudit.brokenImagesCount > 0) uxIssues.push(`${ux.croAudit.brokenImagesCount} broken image(s)`);
+    rawOpps.push({
+      id: "opp-mobile-ux-fixes",
+      pillar: "uxAndConversion",
+      title: "Fix Mobile Layout Overflow, Tap Targets & Broken Images",
+      evidence: `Detected ${uxIssues.join(", ")} on mobile viewport.`,
+      clientImpact: "Eliminates mobile friction that causes visitors to abandon before calling or submitting a form.",
+      impactScore: 7,
+      effortScore: 3,
+      estimatedTime: "1–3 hours",
+    });
+  }
+
+  if (br && (br.h1Count !== 1 || !br.hasViewportMeta || br.titleLength < 30 || br.titleLength > 60 || br.metaDescriptionLength < 70 || br.metaDescriptionLength > 160)) {
+    const seoIssues: string[] = [];
+    if (br.h1Count !== 1) seoIssues.push(`H1 count: ${br.h1Count}`);
+    if (!br.hasViewportMeta) seoIssues.push("missing viewport meta");
+    if (br.titleLength < 30 || br.titleLength > 60) seoIssues.push(`title ${br.titleLength} chars`);
+    if (br.metaDescriptionLength < 70 || br.metaDescriptionLength > 160) seoIssues.push(`meta ${br.metaDescriptionLength} chars`);
+    rawOpps.push({
+      id: "opp-onpage-basics",
+      pillar: "searchAndMultiPageSeo",
+      title: "Fix Homepage H1, Title Tag & Meta Description Basics",
+      evidence: `Homepage on-page gaps: ${seoIssues.join(", ")}.`,
+      clientImpact: "Gives Google clear topical signals and improves search snippet click-through rates.",
+      impactScore: 6,
+      effortScore: 2,
+      estimatedTime: "30–60 minutes",
+    });
+  }
+
+  if (sm && !sm.sitemapFound) {
+    rawOpps.push({
+      id: "opp-xml-sitemap",
+      pillar: "searchAndMultiPageSeo",
+      title: "Publish & Submit XML Sitemap for Faster Google Indexing",
+      evidence: "No /sitemap.xml found in robots.txt or standard sitemap paths.",
+      clientImpact: "Helps Google discover and index new service and location pages quickly.",
+      impactScore: 6,
+      effortScore: 2,
+      estimatedTime: "30 minutes",
     });
   }
 

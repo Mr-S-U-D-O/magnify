@@ -1,3 +1,4 @@
+import { ENTITY_SCHEMA_TYPES } from "../constants/schema-types.js";
 import type {
   BrandReputationData,
   ExcludedSignal,
@@ -198,6 +199,19 @@ function scoreSecurityAndEmail(modules: Stage1Modules): {
     totalPoints += mdnScore * 0.5;
     maxPoints += 50;
     reasons.push(`MDN Observatory grade: ${mdn.data.grade}`);
+  } else if (modules.browserRecon.status === "ok" && modules.browserRecon.data) {
+    // Conservative header-based fallback when MDN is 429/unavailable so 429 never inflates score
+    const hdr = modules.browserRecon.data.headers;
+    const isHttps = modules.browserRecon.data.finalUrl.startsWith("https://");
+    const fallbackScore =
+      (isHttps ? 20 : 0) +
+      (hdr.strictTransportSecurity ? 20 : 0) +
+      (hdr.contentSecurityPolicy ? 20 : 0);
+    totalPoints += fallbackScore * 0.5;
+    maxPoints += 50;
+    reasons.push(
+      `MDN Observatory unavailable (${mdn.status}) — conservative header check (${fallbackScore}/100)`,
+    );
   }
 
   let dmarcDeduction = 0;
@@ -221,8 +235,10 @@ function scoreSecurityAndEmail(modules: Stage1Modules): {
     }
   }
 
+  const hasBrHeadersFallback =
+    !hasMdn && modules.browserRecon.status === "ok" && modules.browserRecon.data !== null;
   const baseScore = maxPoints > 0 ? (totalPoints / maxPoints) * 100 : 0;
-  const subRatio = (hasMdn ? 0.5 : 0) + (hasDns ? 0.5 : 0);
+  const subRatio = (hasMdn || hasBrHeadersFallback ? 0.5 : 0) + (hasDns ? 0.5 : 0);
   return {
     included: true,
     score: clamp100(baseScore - dmarcDeduction),
@@ -280,7 +296,9 @@ function scoreAuthorityAndFreshness(modules: Stage1Modules): {
     reasons.push(`Sitemap last updated ${days} day(s) ago`);
   }
 
-  const finalScore = maxPoints > 0 ? Math.round((totalPoints / maxPoints) * 100) : 0;
+  const rawFinalScore = maxPoints > 0 ? Math.round((totalPoints / maxPoints) * 100) : 0;
+  // Cap standalone sitemap-only authority at 65 so missing OPR never inflates pillar to 100
+  const finalScore = !hasOpr && hasFreshness ? Math.min(65, rawFinalScore) : rawFinalScore;
   const subRatio = (hasOpr ? 0.6 : 0) + (hasFreshness ? 0.4 : 0);
   return {
     included: true,
@@ -315,12 +333,7 @@ function scoreAiSearchReadiness(modules: Stage1Modules): {
   let score = 100;
 
   if (hasBr && br.data) {
-    const entitySchemas = new Set([
-      "LocalBusiness",
-      "Organization",
-      "ProfessionalService",
-    ]);
-    const matchedEntity = br.data.schemaTypes.filter((t) => entitySchemas.has(t));
+    const matchedEntity = br.data.schemaTypes.filter((t) => ENTITY_SCHEMA_TYPES.has(t));
     if (matchedEntity.length > 0) {
       reasons.push(`Entity schema present (${matchedEntity.join(", ")})`);
     } else if (br.data.schemaTypes.length > 0) {
@@ -685,25 +698,31 @@ export function computeV3HealthScore(input: V3HealthScoreInput): V3HealthScoreBr
   const secBase = scoreSecurityAndEmail(input.modules);
   const aiBase = scoreAiSearchReadiness(input.modules);
 
-  // Combine Security & Email + AI Readiness into 15% pillar
+  // Combine Security & Email + AI Readiness into 15% pillar proportionally
   let secAiIncluded = false;
   let secAiScore: number | null = null;
   let secAiWeight = 0;
   const secAiReasons: string[] = [];
+  const secRatio = secBase.activeBaseWeight / BASE_WEIGHTS.securityAndEmail.weight;
+  const aiRatio = aiBase.activeBaseWeight / BASE_WEIGHTS.aiSearchReadiness.weight;
   if (secBase.included && secBase.score !== null && aiBase.included && aiBase.score !== null) {
     secAiIncluded = true;
-    secAiScore = clamp100(secBase.score * 0.6 + aiBase.score * 0.4);
-    secAiWeight = V3_BASE_WEIGHTS.securityEmailAiReadiness.weight;
+    const combinedRatio = secRatio * 0.6 + aiRatio * 0.4;
+    secAiScore =
+      combinedRatio > 0
+        ? clamp100((secBase.score * secRatio * 0.6 + aiBase.score * aiRatio * 0.4) / combinedRatio)
+        : 0;
+    secAiWeight = Number((V3_BASE_WEIGHTS.securityEmailAiReadiness.weight * combinedRatio).toFixed(2));
     secAiReasons.push(...secBase.reasons, ...aiBase.reasons);
   } else if (secBase.included && secBase.score !== null) {
     secAiIncluded = true;
     secAiScore = secBase.score;
-    secAiWeight = V3_BASE_WEIGHTS.securityEmailAiReadiness.weight * 0.6;
+    secAiWeight = Number((V3_BASE_WEIGHTS.securityEmailAiReadiness.weight * (secRatio * 0.6)).toFixed(2));
     secAiReasons.push(...secBase.reasons);
   } else if (aiBase.included && aiBase.score !== null) {
     secAiIncluded = true;
     secAiScore = aiBase.score;
-    secAiWeight = V3_BASE_WEIGHTS.securityEmailAiReadiness.weight * 0.4;
+    secAiWeight = Number((V3_BASE_WEIGHTS.securityEmailAiReadiness.weight * (aiRatio * 0.4)).toFixed(2));
     secAiReasons.push(...aiBase.reasons);
   } else {
     secAiReasons.push("Excluded: Security, DNS, and AI readiness signals unavailable");

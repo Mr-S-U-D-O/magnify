@@ -1,9 +1,8 @@
+import { hasEntitySchema } from "../constants/schema-types.js";
 import { cleanBrandDisplayName } from "../modules/ux-cro-brand.js";
 import type { FullAuditReport } from "../orchestrator/full-audit.js";
 import type { ModuleStatus, SpeedCulprit } from "../types/audit.js";
 import type { FormattedSpeedCulprit, VerifiedEvidenceBundle } from "./types.js";
-
-const ENTITY_SCHEMAS = new Set(["LocalBusiness", "Organization", "ProfessionalService"]);
 
 /**
  * Formats raw bytes into human-readable KB / MB (e.g., "37 KB", "1.4 MB").
@@ -132,7 +131,7 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
   const sm = m.sitemapAiReadiness.status === "ok" ? m.sitemapAiReadiness.data : null;
   const opr = m.openPageRank.status === "ok" ? m.openPageRank.data : null;
   const rdap = m.rdap.status === "ok" ? m.rdap.data : null;
-  const crt = m.crtSubdomains.status === "ok" ? m.crtSubdomains.data : null;
+  const crt = m.crtSubdomains?.status === "ok" ? m.crtSubdomains.data : null;
 
   const missingSecurityHeaders: string[] = [];
   if (br) {
@@ -203,7 +202,7 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
         hasViewportMeta: br?.hasViewportMeta ?? null,
         schemaTypes: br?.schemaTypes ?? [],
         hasLocalOrOrgSchema: br
-          ? br.schemaTypes.some((t) => ENTITY_SCHEMAS.has(t))
+          ? hasEntitySchema(br.schemaTypes)
           : null,
         hasLlmsTxt: sm?.hasLlmsTxt ?? null,
         blockedAiBots,

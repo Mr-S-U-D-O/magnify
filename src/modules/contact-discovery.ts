@@ -1,9 +1,11 @@
+import type { ContactDiscoveryData, ModuleResult, ModuleStatus, NormalizedTarget } from "../types/audit.js";
 import { resolveMxOverDoh } from "../utils/edge-fetch.js";
 import {
   DISPOSABLE_EMAIL_DOMAINS,
   discoverContactsFromHtml,
   EMAIL_SYNTAX_RE,
-  type ContactEmailType,
+  extractPhonesFromHtml,
+  getEmailPriorityRank,
   type ContactVerificationStatus,
   type DiscoveredContact,
 } from "./contact-parser.js";
@@ -12,6 +14,7 @@ export {
   classifyEmailType,
   discoverContactsFromHtml,
   extractPhonesFromHtml,
+  getEmailPriorityRank,
   type ContactEmailType,
   type ContactVerificationStatus,
   type DiscoveredContact,
@@ -22,12 +25,6 @@ export interface EmailVerifierAdapter {
   readonly name: string;
   verify(email: string): Promise<{ status: ContactVerificationStatus; reason?: string }>;
 }
-
-const PRIORITY_RANK: Record<ContactEmailType, number> = {
-  named_personal: 0,
-  role_inbox: 1,
-  generic_info: 2,
-};
 
 /**
  * Safe $0 verification: RFC syntax + disposable domain filter + Cloudflare DoH MX lookup.
@@ -75,7 +72,10 @@ export async function discoverAndVerifyContacts(input: {
   }
 
   const ordered = Array.from(deduped.values())
-    .sort((a, b) => PRIORITY_RANK[a.emailType] - PRIORITY_RANK[b.emailType])
+    .sort(
+      (a, b) =>
+        getEmailPriorityRank(a.email, a.emailType) - getEmailPriorityRank(b.email, b.emailType),
+    )
     .slice(0, 10);
 
   const mxCache = new Map<
@@ -116,4 +116,74 @@ export async function discoverAndVerifyContacts(input: {
   if (primary) primary.isPrimary = true;
 
   return ordered;
+}
+
+function buildContactResult(
+  status: ModuleStatus,
+  data: ContactDiscoveryData | null,
+  startedAtMs: number,
+  reason?: string,
+): ModuleResult<ContactDiscoveryData> {
+  return {
+    source: "contactDiscovery",
+    status,
+    data,
+    fetchedAt: new Date().toISOString(),
+    durationMs: Math.max(0, Date.now() - startedAtMs),
+    fromCache: false,
+    ...(reason !== undefined ? { reason } : {}),
+  };
+}
+
+export async function runContactDiscovery(
+  target: NormalizedTarget,
+  pages: Array<{ url: string; html: string }>,
+  options: { verifierAdapter?: EmailVerifierAdapter; fetchFn?: typeof fetch } = {},
+): Promise<ModuleResult<ContactDiscoveryData>> {
+  const startedAtMs = Date.now();
+  if (pages.length === 0) {
+    return buildContactResult("skipped", null, startedAtMs, "No HTML pages captured for contact discovery");
+  }
+
+  try {
+    const contacts = await discoverAndVerifyContacts({
+      domain: target.registrableDomain,
+      pages,
+      verifierAdapter: options.verifierAdapter,
+      fetchFn: options.fetchFn,
+    });
+
+    const phonesByDigits = new Map<string, string>();
+    let whatsappUrl: string | null = null;
+    for (const p of pages) {
+      const phoneInfo = extractPhonesFromHtml(p.html);
+      if (!whatsappUrl && phoneInfo.whatsappUrl) {
+        whatsappUrl = phoneInfo.whatsappUrl;
+      }
+      for (const ph of phoneInfo.phones) {
+        const digits = ph.replace(/\D/g, "");
+        if (digits && !phonesByDigits.has(digits)) {
+          phonesByDigits.set(digits, ph);
+        }
+      }
+    }
+
+    return buildContactResult(
+      "ok",
+      {
+        contacts,
+        phones: Array.from(phonesByDigits.values()),
+        whatsappUrl,
+        pagesScanned: pages.length,
+      },
+      startedAtMs,
+    );
+  } catch (err) {
+    return buildContactResult(
+      "error",
+      null,
+      startedAtMs,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }

@@ -10,11 +10,30 @@ const REVIEW_PLATFORMS: Array<{ pattern: RegExp; name: string }> = [
   { pattern: /trustpilot\.com/i, name: "Trustpilot" },
   { pattern: /google\.com\/maps|maps\.google/i, name: "Google Maps" },
   { pattern: /yelp\.com/i, name: "Yelp" },
-  { pattern: /facebook\.com/i, name: "Facebook" },
   { pattern: /tripadvisor\./i, name: "TripAdvisor" },
   { pattern: /clutch\.co/i, name: "Clutch" },
   { pattern: /snupit\.co\.za/i, name: "Snupit" },
 ];
+
+const FACEBOOK_REVIEWS_RE = /facebook\.com\/.*\/reviews\b|\b\d+(?:\.\d+)?\s*(?:\/\s*5|stars?|reviews?)\b/i;
+
+function hasNormalizedBrandMatch(candidateTitle: string, brandName: string): boolean {
+  const normalize = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+  const brandTokens = normalize(brandName);
+  if (brandTokens.length === 0) return false;
+  const titleTokens = new Set(normalize(candidateTitle));
+  if (brandTokens.length === 1) {
+    // Require exact whole-token match and >= 4 chars for single-word brand names
+    return brandTokens[0]!.length >= 4 && titleTokens.has(brandTokens[0]!);
+  }
+  const matched = brandTokens.filter((t) => titleTokens.has(t)).length;
+  return matched >= Math.ceil(brandTokens.length * 0.7);
+}
 
 const SOCIAL_DOMAIN_RE =
   /(instagram\.com|facebook\.com|linkedin\.com|tiktok\.com|youtube\.com|twitter\.com|x\.com)\//i;
@@ -47,13 +66,25 @@ export async function runBrandReputationRecon(
     TTL_48H_MS,
     Boolean(options.bypassCache),
     async (startedAtMs) => {
-      const brandSerpRes = await options.serpProvider.search({
-        engine: "google",
-        query: brandQuery,
-        country: options.country,
-        location: options.city,
-        bypassCache: options.bypassCache,
-      });
+      const [brandSerpRes, siteRes] = await Promise.all([
+        options.serpProvider.search({
+          engine: "google",
+          query: brandQuery,
+          country: options.country,
+          location: options.city,
+          bypassCache: options.bypassCache,
+        }),
+        options.skipIndexQuery
+          ? Promise.resolve(null)
+          : options.serpProvider
+              .search({
+                engine: "google",
+                query: `site:${target.registrableDomain}`,
+                country: options.country,
+                bypassCache: options.bypassCache,
+              })
+              .catch(() => null),
+      ]);
 
       if (brandSerpRes.status !== "ok" || !brandSerpRes.data) {
         return makeModuleResult<BrandReputationData>(
@@ -73,7 +104,7 @@ export async function runBrandReputationRecon(
       const prospectLocalMatch = commercialLocal.find(
         (lp) =>
           (lp.domain && lp.domain === target.registrableDomain) ||
-          lp.title.toLowerCase().includes(cleanName.toLowerCase()),
+          hasNormalizedBrandMatch(lp.title, cleanName),
       );
 
       const prospectRating = kg?.rating ?? prospectLocalMatch?.rating ?? null;
@@ -117,6 +148,18 @@ export async function runBrandReputationRecon(
             });
           }
         }
+        if (
+          /facebook\.com/i.test(entry.url) &&
+          !seenPlatforms.has("Facebook") &&
+          FACEBOOK_REVIEWS_RE.test(`${entry.url} ${entry.title} ${entry.snippet}`)
+        ) {
+          seenPlatforms.add("Facebook");
+          thirdPartyReviewSites.push({
+            platform: "Facebook",
+            url: entry.url,
+            title: entry.title,
+          });
+        }
         if (SOCIAL_DOMAIN_RE.test(entry.url)) {
           discoveredSocialUrls.add(entry.url);
         }
@@ -133,31 +176,20 @@ export async function runBrandReputationRecon(
       let indexStatus: BrandReputationData["indexCoverage"]["status"] = "unknown";
       const sitemapUrlCount = options.sitemapUrlCount ?? null;
 
-      if (!options.skipIndexQuery) {
-        try {
-          const siteRes = await options.serpProvider.search({
-            engine: "google",
-            query: `site:${target.registrableDomain}`,
-            country: options.country,
-            bypassCache: options.bypassCache,
-          });
-          if (siteRes.status === "ok" && siteRes.data) {
-            indexedPagesEstimate =
-              siteRes.data.estimatedTotalResults ?? siteRes.data.organic.length;
-            if (sitemapUrlCount && sitemapUrlCount > 0 && indexedPagesEstimate !== null) {
-              if (indexedPagesEstimate < Math.max(1, Math.floor(sitemapUrlCount * 0.4))) {
-                indexStatus = "under_indexed";
-              } else if (indexedPagesEstimate > Math.max(50, sitemapUrlCount * 3)) {
-                indexStatus = "index_bloat_risk";
-              } else {
-                indexStatus = "healthy";
-              }
-            } else if (indexedPagesEstimate !== null) {
-              indexStatus = indexedPagesEstimate > 0 ? "healthy" : "under_indexed";
+      if (siteRes && siteRes.status === "ok" && siteRes.data) {
+        indexedPagesEstimate = siteRes.data.estimatedTotalResults ?? null;
+        if (indexedPagesEstimate !== null) {
+          if (sitemapUrlCount && sitemapUrlCount > 0) {
+            if (indexedPagesEstimate < Math.max(1, Math.floor(sitemapUrlCount * 0.4))) {
+              indexStatus = "under_indexed";
+            } else if (indexedPagesEstimate > Math.max(50, sitemapUrlCount * 3)) {
+              indexStatus = "index_bloat_risk";
+            } else {
+              indexStatus = "healthy";
             }
+          } else {
+            indexStatus = indexedPagesEstimate > 0 ? "healthy" : "under_indexed";
           }
-        } catch {
-          // Non-fatal
         }
       }
 

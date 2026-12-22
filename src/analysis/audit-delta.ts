@@ -92,3 +92,80 @@ export function computeAuditDelta(
     summaryPoints,
   };
 }
+
+/**
+ * Summary-friendly delta calculator for DB-backed re-audits where only the prior
+ * `AuditRecord`'s `v3HealthScore` and `evidenceSummaryJson` are stored.
+ */
+export function computeAuditDeltaFromSummary(
+  current: {
+    v3HealthScore: number;
+    mobileLcpMs: number | null;
+    dmarcStatus: string | null;
+    googleRank?: number | null;
+  },
+  previous: {
+    v3HealthScore: number | null;
+    evidenceSummaryJson: string | null;
+  },
+): AuditDeltaSummary | null {
+  if (previous.v3HealthScore === null && !previous.evidenceSummaryJson) {
+    return null;
+  }
+
+  let prevSummary: Record<string, unknown> = {};
+  if (previous.evidenceSummaryJson) {
+    try {
+      prevSummary = JSON.parse(previous.evidenceSummaryJson) as Record<string, unknown>;
+    } catch {
+      prevSummary = {};
+    }
+  }
+
+  const prevScore = previous.v3HealthScore ?? current.v3HealthScore;
+  const healthScoreDelta = current.v3HealthScore - prevScore;
+
+  const prevLcpSec =
+    typeof prevSummary["mobileLcpSeconds"] === "number"
+      ? (prevSummary["mobileLcpSeconds"] as number)
+      : null;
+  const prevLcpMs = prevLcpSec !== null ? Math.round(prevLcpSec * 1000) : null;
+  const mobileLcpDeltaMs =
+    current.mobileLcpMs !== null && prevLcpMs !== null ? current.mobileLcpMs - prevLcpMs : null;
+
+  const prevDmarc =
+    typeof prevSummary["dmarcStatus"] === "string" ? (prevSummary["dmarcStatus"] as string) : null;
+  const dmarcChanged =
+    current.dmarcStatus && prevDmarc && current.dmarcStatus !== prevDmarc
+      ? `${prevDmarc} -> ${current.dmarcStatus}`
+      : null;
+
+  const prevRank =
+    typeof prevSummary["googleRank"] === "number" ? (prevSummary["googleRank"] as number) : null;
+  const googleRankDelta =
+    current.googleRank !== null && current.googleRank !== undefined && prevRank !== null
+      ? prevRank - current.googleRank
+      : null;
+
+  const summaryPoints: string[] = [];
+  if (healthScoreDelta !== 0) {
+    summaryPoints.push(
+      `Health score ${healthScoreDelta > 0 ? "improved" : "dropped"} by ${Math.abs(healthScoreDelta)} pts`,
+    );
+  }
+  if (mobileLcpDeltaMs !== null && Math.abs(mobileLcpDeltaMs) >= 300) {
+    summaryPoints.push(
+      `Mobile LCP ${mobileLcpDeltaMs < 0 ? "sped up" : "slowed"} by ${(Math.abs(mobileLcpDeltaMs) / 1000).toFixed(1)}s`,
+    );
+  }
+  if (dmarcChanged) summaryPoints.push(`DMARC changed (${dmarcChanged})`);
+
+  return {
+    healthScoreDelta,
+    mobileLcpDeltaMs,
+    dmarcChanged,
+    googleRankDelta,
+    newlyBrokenLinksCount: 0,
+    summaryPoints,
+  };
+}

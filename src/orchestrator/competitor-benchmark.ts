@@ -1,4 +1,5 @@
 import pLimit from "p-limit";
+import { hasEntitySchema } from "../constants/schema-types.js";
 import { runBrowserRecon } from "../modules/browser-recon.js";
 import { runDnsHygiene } from "../modules/dns-hygiene.js";
 import { runMdnObservatory } from "../modules/mdn-observatory.js";
@@ -130,10 +131,8 @@ function buildRowFromModules(params: {
   const mobPerf = psi.status === "ok" ? psi.data?.mobile?.scores.performance ?? null : null;
   const mobLcp = psi.status === "ok" ? psi.data?.mobile?.vitals.lcpDisplay ?? null : null;
 
-  const hasEntitySchema =
-    br.status === "ok" && br.data
-      ? br.data.schemaTypes.some((t) => ENTITY_SCHEMAS.has(t))
-      : null;
+  const hasEntitySchemaFlag =
+    br.status === "ok" && br.data ? hasEntitySchema(br.data.schemaTypes) : null;
 
   return {
     domain: params.domain,
@@ -184,10 +183,10 @@ function buildRowFromModules(params: {
       status: br.status,
     },
     hasLocalOrOrgSchema: {
-      value: hasEntitySchema,
+      value: hasEntitySchemaFlag,
       display:
-        hasEntitySchema !== null
-          ? hasEntitySchema
+        hasEntitySchemaFlag !== null
+          ? hasEntitySchemaFlag
             ? "Yes"
             : "No"
           : naDisplay(br.status),
@@ -252,29 +251,20 @@ export async function benchmarkCompetitors(params: {
     oprMap.set(params.prospectReport.target.registrableDomain.toLowerCase(), prospectOpr.data);
   }
 
-  if (candidates.length > 0) {
-    const needProspectOpr = prospectOpr.status !== "ok" || !prospectOpr.data;
-    const allDomains = [
-      ...(needProspectOpr ? [params.prospectReport.target.registrableDomain] : []),
-      ...candidates.map((c) => c.domain),
-    ];
-    const oprBatch = await fetchOpenPageRank(allDomains, { bypassCache }).catch((err) => ({
-      status: "error" as const,
-      reason: err instanceof Error ? err.message : String(err),
-    }));
-
-    if (oprBatch.status === "ok") {
-      oprBatchStatus =
-        oprBatch.entries.length > 0 || oprMap.size > 0 ? "ok" : "insufficient_data";
-      for (const entry of oprBatch.entries) {
-        if (entry.domain) oprMap.set(entry.domain.toLowerCase(), entry);
-      }
-    } else if (oprBatch.status === "skipped") {
-      if (oprMap.size === 0) oprBatchStatus = "skipped";
-    } else if (oprMap.size === 0) {
-      oprBatchStatus = "error";
-    }
-  }
+  const oprBatchPromise =
+    candidates.length > 0
+      ? (() => {
+          const needProspectOpr = prospectOpr.status !== "ok" || !prospectOpr.data;
+          const allDomains = [
+            ...(needProspectOpr ? [params.prospectReport.target.registrableDomain] : []),
+            ...candidates.map((c) => c.domain),
+          ];
+          return fetchOpenPageRank(allDomains, { bypassCache }).catch((err) => ({
+            status: "error" as const,
+            reason: err instanceof Error ? err.message : String(err),
+          }));
+        })()
+      : Promise.resolve(null);
 
   let comp1Visuals: {
     competitor1Desktop?: VisualAssetFile;
@@ -316,11 +306,33 @@ export async function benchmarkCompetitors(params: {
         sitemapAiReadiness,
         dnsHygiene,
         mdnObservatory,
-        openPageRank: oprMap.get(candidate.domain.toLowerCase()) ?? null,
+        openPageRank: null,
       };
     });
 
-  let bundles = await Promise.all(candidates.map((c, i) => benchmarkOne(c, i)));
+  const [oprBatch, initialBundles] = await Promise.all([
+    oprBatchPromise,
+    Promise.all(candidates.map((c, i) => benchmarkOne(c, i))),
+  ]);
+
+  if (oprBatch) {
+    if (oprBatch.status === "ok") {
+      oprBatchStatus =
+        oprBatch.entries.length > 0 || oprMap.size > 0 ? "ok" : "insufficient_data";
+      for (const entry of oprBatch.entries) {
+        if (entry.domain) oprMap.set(entry.domain.toLowerCase(), entry);
+      }
+    } else if (oprBatch.status === "skipped") {
+      if (oprMap.size === 0) oprBatchStatus = "skipped";
+    } else if (oprMap.size === 0) {
+      oprBatchStatus = "error";
+    }
+  }
+
+  let bundles = initialBundles.map((b) => ({
+    ...b,
+    openPageRank: oprMap.get(b.candidate.domain.toLowerCase()) ?? null,
+  }));
 
   // Post-Recon Marketplace Safety Net: auto-promote 1 backupCandidate if a marketplace slipped through
   const marketplaceCount = bundles.filter((b) => b.isLikelyMarketplace).length;

@@ -1,4 +1,5 @@
-import { chromium, type Browser, type BrowserContext } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { assertSafeResolvedUrl } from "./url.js";
 
 const REALISTIC_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
@@ -97,6 +98,55 @@ function registerShutdownHooks(): void {
   };
   process.once("SIGINT", cleanup);
   process.once("SIGTERM", cleanup);
+}
+
+/**
+ * Installs a Playwright route guard on `page` that aborts non-HTTP(S) schemes
+ * (except data/blob/about) and validates every HTTP(S) request against
+ * `assertSafeResolvedUrl`, caching verified hostnames per page.
+ */
+export async function installSsrfRouteGuard(page: Page): Promise<void> {
+  const hostSafetyCache = new Map<string, boolean>();
+  await page.route("**/*", async (route) => {
+    const reqUrl = route.request().url();
+    let parsed: URL;
+    try {
+      parsed = new URL(reqUrl);
+    } catch {
+      await route.abort("blockedbyclient");
+      return;
+    }
+
+    const proto = parsed.protocol.toLowerCase();
+    if (proto === "data:" || proto === "blob:" || proto === "about:") {
+      await route.continue();
+      return;
+    }
+    if (proto !== "http:" && proto !== "https:") {
+      await route.abort("blockedbyclient");
+      return;
+    }
+
+    const cacheKey = `${parsed.hostname.toLowerCase()}:${parsed.port || ""}`;
+    const cached = hostSafetyCache.get(cacheKey);
+    if (cached === true) {
+      await route.continue();
+      return;
+    }
+    if (cached === false) {
+      await route.abort("blockedbyclient");
+      return;
+    }
+
+    try {
+      await assertSafeResolvedUrl(reqUrl);
+      hostSafetyCache.set(cacheKey, true);
+      await route.continue();
+    } catch {
+      hostSafetyCache.set(cacheKey, false);
+      await route.abort("blockedbyclient");
+    }
+  });
 }
 
 /**

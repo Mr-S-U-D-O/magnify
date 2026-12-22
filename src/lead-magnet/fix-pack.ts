@@ -4,6 +4,7 @@ export interface FixPackInput {
   businessName: string;
   phone?: string | null;
   city?: string | null;
+  country?: string | null;
   socialLinks?: string[];
   commercialPaths?: string[];
   primaryOfferingSummary?: string | null;
@@ -90,9 +91,9 @@ function diagnoseTitleAndMeta(
   if (!currentMeta) {
     issues.push("Meta description is missing");
   } else if (currentMeta.length < 70) {
-    issues.push(`Meta description is brief (${currentMeta.length} chars vs 120–155 target)`);
+    issues.push(`Meta description is brief (${currentMeta.length} chars vs 120–160 target)`);
   } else if (currentMeta.length > 160) {
-    issues.push(`Meta description truncates in search snippets (${currentMeta.length} chars vs 155 max)`);
+    issues.push(`Meta description truncates in search snippets (${currentMeta.length} chars vs 160 max)`);
   }
 
   if (issues.length === 0) {
@@ -101,24 +102,64 @@ function diagnoseTitleAndMeta(
   return issues.join("; ");
 }
 
+function sanitizeLlmsLine(raw: string): string {
+  return raw.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function buildLlmsTxt(params: {
+  domain: string;
+  origin: string;
+  businessName: string;
+  primaryOfferingSummary?: string | null;
+  commercialPaths?: string[];
+}): string {
+  const cleanDomain = cleanOptionalText(params.domain) ?? "example.com";
+  const cleanName = sanitizeLlmsLine(cleanOptionalText(params.businessName) ?? cleanDomain);
+  const cleanSummary = cleanOptionalText(params.primaryOfferingSummary);
+  const cleanOrigin = safeOrigin(params.origin, cleanDomain).replace(/\/+$/, "");
+
+  const rawPaths = Array.isArray(params.commercialPaths)
+    ? params.commercialPaths
+        .map((p) => cleanOptionalText(p))
+        .filter((p): p is string => Boolean(p))
+        .map((p) => sanitizeLlmsLine(p.startsWith("/") ? p : `/${p}`))
+    : [];
+  const dedupedPaths = Array.from(new Set(rawPaths)).slice(0, 8);
+  const paths = dedupedPaths.length > 0 ? dedupedPaths : ["/", "/services", "/about", "/contact"];
+
+  const summaryLine = sanitizeLlmsLine(cleanSummary || `${cleanName} (${cleanDomain})`);
+  return [
+    `# ${cleanName}`,
+    `> ${summaryLine}`,
+    "",
+    "## Key Pages",
+    ...paths.map((p) => `- ${cleanOrigin}${p}`),
+  ].join("\n");
+}
+
 export function buildQuickWinFixPack(input: FixPackInput): QuickWinFixPack {
   const cleanDomain = cleanOptionalText(input.domain) ?? "example.com";
   const cleanName = cleanOptionalText(input.businessName) ?? cleanDomain;
   const cleanPhone = cleanOptionalText(input.phone);
   const cleanCity = cleanOptionalText(input.city);
+  const cleanCountry = (cleanOptionalText(input.country) ?? "ZA").toUpperCase();
   const cleanSummary = cleanOptionalText(input.primaryOfferingSummary);
   const cleanOrigin = safeOrigin(input.origin, cleanDomain);
   const cleanSocials = safeHttpUrls(input.socialLinks);
   const currentTitle = cleanOptionalText(input.currentTitle);
   const currentMeta = cleanOptionalText(input.currentMetaDescription);
 
-  const dmarcHost = `_dmarc.${cleanDomain}`;
+  const isDmarcEnforced = input.dmarcStatus === "enforced";
+  const dmarcHost = isDmarcEnforced ? "" : `_dmarc.${cleanDomain}`;
   const recDmarc = cleanOptionalText(input.recommendedDmarcRecord);
   const existingDmarc = cleanOptionalText(input.existingDmarcRecord);
-  const dmarcRecord =
-    recDmarc ||
-    (existingDmarc && /v=DMARC1/i.test(existingDmarc) ? existingDmarc : null) ||
-    `v=DMARC1; p=none; rua=mailto:dmarc@${cleanDomain}; adkim=r; aspf=r`;
+  const dmarcRecord = isDmarcEnforced
+    ? ""
+    : recDmarc ||
+      (existingDmarc && /v=DMARC1/i.test(existingDmarc) ? existingDmarc : null) ||
+      (input.dmarcStatus === "monitoring_only"
+        ? `v=DMARC1; p=quarantine; pct=25; rua=mailto:dmarc@${cleanDomain}; adkim=r; aspf=r`
+        : `v=DMARC1; p=none; rua=mailto:dmarc@${cleanDomain}; adkim=r; aspf=r`);
 
   const schemaType = cleanCity ? "LocalBusiness" : "Organization";
   const schemaObj: Record<string, unknown> = {
@@ -128,29 +169,28 @@ export function buildQuickWinFixPack(input: FixPackInput): QuickWinFixPack {
     url: cleanOrigin,
     ...(cleanSummary ? { description: cleanSummary } : {}),
     ...(cleanPhone ? { telephone: cleanPhone } : {}),
-    ...(cleanCity ? { areaServed: cleanCity } : {}),
+    ...(cleanCity
+      ? {
+          address: {
+            "@type": "PostalAddress",
+            addressLocality: cleanCity,
+            addressCountry: cleanCountry,
+          },
+          areaServed: cleanCity,
+        }
+      : {}),
     ...(cleanSocials.length > 0 ? { sameAs: cleanSocials } : {}),
   };
   const safeJson = JSON.stringify(schemaObj, null, 2).replace(/<\//g, "<\\/");
   const jsonLdSnippet = `<script type="application/ld+json">\n${safeJson}\n</script>`;
 
-  const rawPaths = Array.isArray(input.commercialPaths)
-    ? input.commercialPaths
-        .map((p) => cleanOptionalText(p))
-        .filter((p): p is string => Boolean(p))
-        .map((p) => (p.startsWith("/") ? p : `/${p}`))
-    : [];
-  const dedupedPaths = Array.from(new Set(rawPaths)).slice(0, 8);
-  const paths = dedupedPaths.length > 0 ? dedupedPaths : ["/", "/services", "/about", "/contact"];
-
-  const llmsLines = [
-    `# ${cleanName}`,
-    `> ${cleanSummary || `${cleanName} (${cleanDomain})`}`,
-    "",
-    "## Key Pages",
-    ...paths.map((p) => `- ${cleanOrigin.replace(/\/+$/, "")}${p}`),
-  ];
-  const llmsTxt = llmsLines.join("\n");
+  const llmsTxt = buildLlmsTxt({
+    domain: cleanDomain,
+    origin: cleanOrigin,
+    businessName: cleanName,
+    primaryOfferingSummary: cleanSummary,
+    commercialPaths: input.commercialPaths,
+  });
 
   const titleText = (
     currentTitle && currentTitle.length >= 30 && currentTitle.length <= 60
@@ -162,8 +202,8 @@ export function buildQuickWinFixPack(input: FixPackInput): QuickWinFixPack {
     currentMeta && currentMeta.length >= 70 && currentMeta.length <= 160
       ? currentMeta
       : cleanSummary ||
-        `${cleanName} — fast quotes, clear pricing, and direct contact${cleanCity ? ` in ${cleanCity}` : ""}.`;
-  const descText = descCandidate.slice(0, 155);
+        `${cleanName}${cleanCity ? ` in ${cleanCity}` : ""} — [add your primary service & area].`;
+  const descText = descCandidate.slice(0, 160);
 
   const metaTagsSnippet = `<title>${escapeXmlText(titleText)}</title>\n<meta name="description" content="${escapeHtmlAttr(descText)}" />`;
   const metaDiagnosis = diagnoseTitleAndMeta(currentTitle, currentMeta);

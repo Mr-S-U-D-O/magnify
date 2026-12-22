@@ -6,10 +6,10 @@ import type {
   ModuleResult,
   NormalizedTarget,
 } from "../types/audit.js";
-import { withIsolatedBrowserContext } from "../utils/browser.js";
+import { installSsrfRouteGuard, withIsolatedBrowserContext } from "../utils/browser.js";
 import { TTL_48H_MS } from "../utils/cache.js";
 import { makeModuleResult, runWithCacheAndIsolation } from "../utils/http.js";
-import { assertSafePublicUrl, assertSafeResolvedUrl, normalizeInternalPath } from "../utils/url.js";
+import { assertSafeResolvedUrl, normalizeInternalPath } from "../utils/url.js";
 
 const SOURCE = "browserRecon";
 const TIMEOUT_MS = 25_000;
@@ -86,65 +86,91 @@ function detectCmsAndStack(html: string, headers: BrowserReconHeaders): string[]
   return Array.from(found);
 }
 
-function detectPixels(html: string, networkUrls: string[]): string[] {
-  const found = new Set<string>();
-  const combined = `${html}\n${networkUrls.join("\n")}`;
+function extractScriptContext(html: string): string {
+  const parts: string[] = [];
+  const scriptTagRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = scriptTagRe.exec(html)) !== null) {
+    parts.push(m[1] ?? "", m[2] ?? "");
+  }
+  const embedRe = /<(?:iframe|noscript)\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi;
+  while ((m = embedRe.exec(html)) !== null) {
+    parts.push(m[1] ?? "");
+  }
+  return parts.join("\n");
+}
 
-  if (/G-[A-Z0-9]{6,}/i.test(combined) || /googletagmanager\.com\/gtag\/js/i.test(combined)) {
+export function detectPixels(html: string, networkUrls: string[]): string[] {
+  const found = new Set<string>();
+  const scriptAndNetwork = `${extractScriptContext(html)}\n${networkUrls.join("\n")}`;
+
+  if (
+    /googletagmanager\.com\/gtag\/js\?[^"'\s]*id=G-[A-Z0-9]{6,}/i.test(scriptAndNetwork) ||
+    /gtag\(\s*['"]config['"]\s*,\s*['"]G-[A-Z0-9]{6,}/i.test(scriptAndNetwork)
+  ) {
     found.add("GA4");
   }
-  if (/GTM-[A-Z0-9]{5,}/i.test(combined) || /googletagmanager\.com\/gtm\.js/i.test(combined)) {
+  if (
+    /googletagmanager\.com\/gtm\.js/i.test(scriptAndNetwork) ||
+    /GTM-[A-Z0-9]{5,}/i.test(scriptAndNetwork)
+  ) {
     found.add("GTM");
   }
-  if (/connect\.facebook\.net|fbq\(/i.test(combined)) {
+  if (/connect\.facebook\.net|fbq\(/i.test(scriptAndNetwork)) {
     found.add("Meta Pixel");
   }
-  if (/AW-\d+|googleadservices\.com/i.test(combined)) {
+  if (
+    /googleadservices\.com/i.test(scriptAndNetwork) ||
+    /gtag\(\s*['"]config['"]\s*,\s*['"]AW-\d{7,12}/i.test(scriptAndNetwork) ||
+    /\bAW-\d{7,12}\b/i.test(scriptAndNetwork)
+  ) {
     found.add("Google Ads");
   }
-  if (/analytics\.tiktok\.com|ttq\./i.test(combined)) {
+  if (/analytics\.tiktok\.com|ttq\./i.test(scriptAndNetwork)) {
     found.add("TikTok Pixel");
   }
-  if (/snap\.licdn\.com|_linkedin_partner_id/i.test(combined)) {
+  if (/snap\.licdn\.com|_linkedin_partner_id/i.test(scriptAndNetwork)) {
     found.add("LinkedIn Insight");
   }
-  if (/static\.hotjar\.com|clarity\.ms/i.test(combined)) {
-    if (/static\.hotjar\.com/i.test(combined)) found.add("Hotjar");
-    if (/clarity\.ms/i.test(combined)) found.add("Microsoft Clarity");
+  if (/static\.hotjar\.com/i.test(scriptAndNetwork)) {
+    found.add("Hotjar");
   }
-  if (/bat\.bing\.com|uetq/i.test(combined)) {
+  if (/clarity\.ms/i.test(scriptAndNetwork)) {
+    found.add("Microsoft Clarity");
+  }
+  if (/bat\.bing\.com|window\.uetq/i.test(scriptAndNetwork)) {
     found.add("Microsoft UET");
   }
 
   return Array.from(found);
 }
 
-function detectMarketingSignals(html: string, networkUrls: string[]): string[] {
+export function detectMarketingSignals(html: string, networkUrls: string[]): string[] {
   const found = new Set<string>();
-  const combined = `${html}\n${networkUrls.join("\n")}`;
+  const scriptAndNetwork = `${extractScriptContext(html)}\n${networkUrls.join("\n")}`;
 
   const patterns: Array<[RegExp, string]> = [
     [/klaviyo\.com|_learnq/i, "Klaviyo"],
-    [/js\.hs-scripts\.com|hsforms\.net|hubspot/i, "HubSpot"],
-    [/chimpstatic\.com|list-manage\.com|mailchimp/i, "Mailchimp"],
+    [/js\.hs-scripts\.com|hsforms\.net|js\.hubspot\.com/i, "HubSpot"],
+    [/chimpstatic\.com|list-manage\.com|mc\.us\d+\.list-manage/i, "Mailchimp"],
     [/activehosted\.com|trackcmp\.net/i, "ActiveCampaign"],
-    [/sibautomation\.com|brevo\.com|sendinblue/i, "Brevo"],
-    [/zoho\.com\/crm|salesiq\.zoho/i, "Zoho CRM"],
-    [/calendly\.com/i, "Calendly"],
+    [/sibautomation\.com|brevo\.com|sendinblue\.com/i, "Brevo"],
+    [/salesiq\.zoho\.|zoho\.com\/crm/i, "Zoho CRM"],
+    [/assets\.calendly\.com|calendly\.com\//i, "Calendly"],
     [/acuityscheduling\.com/i, "Acuity"],
-    [/intercom/i, "Intercom"],
-    [/tawk\.to/i, "Tawk.to"],
-    [/crisp\.chat/i, "Crisp"],
+    [/widget\.intercom\.io|intercomSettings|js\.intercomcdn\.com/i, "Intercom"],
+    [/embed\.tawk\.to|tawk\.to/i, "Tawk.to"],
+    [/client\.crisp\.chat|crisp\.chat/i, "Crisp"],
     [/js\.driftt\.com/i, "Drift"],
-    [/zdassets\.com/i, "Zendesk"],
-    [/tidio/i, "Tidio"],
-    [/livechatinc\.com/i, "LiveChat"],
-    [/mixpanel\.com/i, "Mixpanel"],
-    [/plausible\.io/i, "Plausible"],
+    [/static\.zdassets\.com|zdassets\.com/i, "Zendesk"],
+    [/code\.tidio\.co|tidioChatApi/i, "Tidio"],
+    [/cdn\.livechatinc\.com|livechatinc\.com/i, "LiveChat"],
+    [/cdn\.mxpnl\.com|api\.mixpanel\.com/i, "Mixpanel"],
+    [/plausible\.io\/js/i, "Plausible"],
   ];
 
   for (const [re, label] of patterns) {
-    if (re.test(combined)) found.add(label);
+    if (re.test(scriptAndNetwork)) found.add(label);
   }
 
   return Array.from(found);
@@ -155,6 +181,7 @@ export async function runBrowserRecon(
   options: {
     bypassCache?: boolean;
     onPageReady?: (ctx: { page: Page; data: BrowserReconData }) => Promise<void>;
+    onHtmlCaptured?: (url: string, html: string) => void;
   } = {},
 ): Promise<ModuleResult<BrowserReconData>> {
   return runWithCacheAndIsolation<BrowserReconData>(
@@ -170,6 +197,7 @@ export async function runBrowserRecon(
         return await withIsolatedBrowserContext(async (context) => {
           const page = await context.newPage();
           page.setDefaultTimeout(TIMEOUT_MS);
+          await installSsrfRouteGuard(page);
 
           const networkUrls: string[] = [];
           let brokenAssetCount = 0;
@@ -233,6 +261,16 @@ export async function runBrowserRecon(
               null,
               startedAtMs,
               { httpStatus, reason: wafCheck.reason },
+            );
+          }
+
+          if (httpStatus >= 400) {
+            return makeModuleResult<BrowserReconData>(
+              SOURCE,
+              "error",
+              null,
+              startedAtMs,
+              { httpStatus, reason: `Target returned HTTP ${httpStatus}` },
             );
           }
 
@@ -338,6 +376,9 @@ export async function runBrowserRecon(
           }
 
           const finalUrl = page.url();
+          if (options.onHtmlCaptured) {
+            options.onHtmlCaptured(finalUrl, html);
+          }
           const data: BrowserReconData = {
             httpStatus,
             finalUrl,
@@ -363,7 +404,14 @@ export async function runBrowserRecon(
           };
 
           if (options.onPageReady) {
-            await options.onPageReady({ page, data }).catch(() => {});
+            try {
+              await options.onPageReady({ page, data });
+            } catch (err) {
+              console.warn(
+                "[browserRecon] onPageReady callback failed:",
+                err instanceof Error ? err.message : String(err),
+              );
+            }
           }
 
           return makeModuleResult<BrowserReconData>(SOURCE, "ok", data, startedAtMs, {

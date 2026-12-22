@@ -9,21 +9,23 @@ import type {
   SocialChannelStatus,
 } from "../types/audit.js";
 import { TTL_72H_MS } from "../utils/cache.js";
-import { fetchWithTimeout, makeModuleResult, runWithCacheAndIsolation } from "../utils/http.js";
+import { fetchWithSafeRedirects, makeModuleResult, runWithCacheAndIsolation } from "../utils/http.js";
 import { assertSafePublicUrl } from "../utils/url.js";
 
 const SOURCE = "socialActivity";
 const CHECK_TIMEOUT_MS = 6_000;
 
-const PLATFORM_PATTERNS: Array<{ platform: SocialChannelPlatform; re: RegExp }> = [
-  { platform: "Instagram", re: /(?:^|\.)instagram\.com\//i },
-  { platform: "Facebook", re: /(?:^|\.)facebook\.com\//i },
-  { platform: "LinkedIn", re: /(?:^|\.)linkedin\.com\//i },
-  { platform: "TikTok", re: /(?:^|\.)tiktok\.com\//i },
-  { platform: "YouTube", re: /(?:^|\.)(?:youtube\.com|youtu\.be)\//i },
-  { platform: "X", re: /(?:^|\.)(?:x\.com|twitter\.com)\//i },
-  { platform: "WhatsApp", re: /(?:wa\.me\/|api\.whatsapp\.com|whatsapp\.com)/i },
+const PLATFORM_DOMAINS: Array<{ platform: SocialChannelPlatform; domains: string[] }> = [
+  { platform: "Instagram", domains: ["instagram.com"] },
+  { platform: "Facebook", domains: ["facebook.com"] },
+  { platform: "LinkedIn", domains: ["linkedin.com"] },
+  { platform: "TikTok", domains: ["tiktok.com"] },
+  { platform: "YouTube", domains: ["youtube.com", "youtu.be"] },
+  { platform: "X", domains: ["x.com", "twitter.com"] },
+  { platform: "WhatsApp", domains: ["wa.me", "whatsapp.com"] },
 ];
+
+const LOGIN_WALL_RE = /\/login\b|\/accounts\/login|\/authwall|\/checkpoint|\/challenge|\bsignin\b/i;
 
 const CORE_CHANNELS: SocialChannelPlatform[] = [
   "Instagram",
@@ -33,19 +35,28 @@ const CORE_CHANNELS: SocialChannelPlatform[] = [
   "YouTube",
 ];
 
+export type SocialCheckResult = number | { status: number | null; finalUrl?: string } | null;
+
 export interface SocialActivityOptions {
   bypassCache?: boolean;
   domSocialUrls?: string[];
   serpSocialUrls?: string[];
   /** Optional injectable checker for unit tests */
-  checkUrlFn?: (url: string) => Promise<number | null>;
+  checkUrlFn?: (url: string) => Promise<SocialCheckResult>;
 }
 
 export function detectSocialPlatform(urlStr: string): SocialChannelPlatform | null {
-  for (const p of PLATFORM_PATTERNS) {
-    if (p.re.test(urlStr)) return p.platform;
+  try {
+    const host = new URL(urlStr).hostname.toLowerCase();
+    for (const entry of PLATFORM_DOMAINS) {
+      if (entry.domains.some((d) => host === d || host.endsWith(`.${d}`))) {
+        return entry.platform;
+      }
+    }
+    return null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 export function extractSocialHandle(urlStr: string, platform: SocialChannelPlatform): string | null {
@@ -68,8 +79,10 @@ export function extractSocialHandle(urlStr: string, platform: SocialChannelPlatf
 export function classifySocialHttpStatus(
   httpStatus: number | null,
   fromSerpOnly: boolean,
+  finalUrl?: string,
 ): SocialChannelStatus {
   if (fromSerpOnly) return "found_in_serp_not_linked";
+  if (finalUrl && LOGIN_WALL_RE.test(finalUrl)) return "linked_unverified";
   if (httpStatus === null) return "linked_unverified";
   if (httpStatus === 404 || httpStatus === 410) return "broken_link";
   if (httpStatus === 403 || httpStatus === 429 || httpStatus === 999) return "linked_unverified";
@@ -77,14 +90,15 @@ export function classifySocialHttpStatus(
   return "linked_unverified";
 }
 
-async function defaultCheckSocialUrl(urlStr: string): Promise<number | null> {
+async function defaultCheckSocialUrl(
+  urlStr: string,
+): Promise<{ status: number | null; finalUrl?: string }> {
   try {
     assertSafePublicUrl(urlStr);
-    const res = await fetchWithTimeout(
+    const { response: res, finalUrl } = await fetchWithSafeRedirects(
       urlStr,
       {
         method: "HEAD",
-        redirect: "follow",
         headers: {
           "User-Agent": "Mozilla/5.0 (compatible; MagnifyAuditBot/3.0)",
         },
@@ -92,27 +106,26 @@ async function defaultCheckSocialUrl(urlStr: string): Promise<number | null> {
       CHECK_TIMEOUT_MS,
     );
     if (res.status === 405) {
-      const getRes = await fetchWithTimeout(
+      const { response: getRes, finalUrl: getFinalUrl } = await fetchWithSafeRedirects(
         urlStr,
         {
           method: "GET",
-          redirect: "follow",
           headers: { "User-Agent": "Mozilla/5.0 (compatible; MagnifyAuditBot/3.0)" },
         },
         CHECK_TIMEOUT_MS,
       );
-      return getRes.status;
+      return { status: getRes.status, finalUrl: getFinalUrl };
     }
-    return res.status;
+    return { status: res.status, finalUrl };
   } catch {
-    return null;
+    return { status: null };
   }
 }
 
 export async function analyzeSocialActivity(
   domSocialUrls: string[],
   serpSocialUrls: string[],
-  checkUrlFn: (url: string) => Promise<number | null> = defaultCheckSocialUrl,
+  checkUrlFn: (url: string) => Promise<SocialCheckResult> = defaultCheckSocialUrl,
 ): Promise<SocialActivityData> {
   const domByPlatform = new Map<SocialChannelPlatform, string>();
   const serpByPlatform = new Map<SocialChannelPlatform, string>();
@@ -148,9 +161,13 @@ export async function analyzeSocialActivity(
         const serpUrl = serpByPlatform.get(platform);
 
         if (domUrl) {
+          const checked =
+            platform === "WhatsApp" ? { status: 200 } : await checkUrlFn(domUrl);
           const httpStatus =
-            platform === "WhatsApp" ? 200 : await checkUrlFn(domUrl);
-          const status = classifySocialHttpStatus(httpStatus, false);
+            typeof checked === "number" || checked === null ? checked : checked.status;
+          const finalUrl =
+            typeof checked === "object" && checked !== null ? checked.finalUrl : undefined;
+          const status = classifySocialHttpStatus(httpStatus, false, finalUrl);
           return {
             platform,
             status,

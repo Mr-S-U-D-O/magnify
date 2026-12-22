@@ -1,5 +1,5 @@
 import { runBrowserRecon } from "../modules/browser-recon.js";
-import { runCrtSubdomains } from "../modules/crt-subdomains.js";
+import { runContactDiscovery } from "../modules/contact-discovery.js";
 import { runCrux } from "../modules/crux.js";
 import { runDnsHygiene } from "../modules/dns-hygiene.js";
 import { runMdnObservatory } from "../modules/mdn-observatory.js";
@@ -8,7 +8,6 @@ import { runOpenPageRank } from "../modules/open-pagerank.js";
 import { runPageSpeed } from "../modules/pagespeed.js";
 import { runRdap } from "../modules/rdap.js";
 import { runSitemapAiReadiness } from "../modules/sitemap-ai-readiness.js";
-import { runTranco } from "../modules/tranco.js";
 import { runUxCroBrand } from "../modules/ux-cro-brand.js";
 import { runVisualCapture } from "../modules/visual-capture.js";
 import { runWaybackHistory } from "../modules/wayback-history.js";
@@ -51,7 +50,8 @@ function unwrapSettled<T>(
 
 /**
  * Executes all Stage 1 Recon Modules in parallel via `Promise.allSettled()`,
- * computes the dynamic deterministic Health Score, and returns the verified report.
+ * starting `multiPageCrawl` as soon as `browserRecon` + `sitemapAiReadiness` resolve
+ * so it overlaps with slow collectors like PageSpeed/CrUX.
  */
 export async function runStage1Recon(
   rawUrl: string,
@@ -63,41 +63,71 @@ export async function runStage1Recon(
 
   let sharedUxCroResult: ModuleResult<UxCroBrandData> | null = null;
   let sharedVisualResult: ModuleResult<VisualCaptureData> | null = null;
+  const capturedHtmlPages = new Map<string, string>();
+  const recordCapturedHtml = (url: string, html: string) => {
+    if (!url || !html || capturedHtmlPages.has(url)) return;
+    capturedHtmlPages.set(url, html);
+  };
 
   try {
-    const settled = await Promise.allSettled([
-      runBrowserRecon(target, {
+    const browserReconPromise = runBrowserRecon(target, {
+      ...modOpts,
+      onHtmlCaptured: recordCapturedHtml,
+      onPageReady: async ({ page, data }) => {
+        sharedUxCroResult = await runUxCroBrand(target, { ...modOpts, page });
+        if (!options.skipVisuals) {
+          sharedVisualResult = await runVisualCapture(target, {
+            auditId: options.auditId ?? target.registrableDomain,
+            outputDir: options.outputDir,
+            skipVisuals: false,
+            browserRecon: data,
+            uxCroBrand: sharedUxCroResult.data,
+            page,
+          });
+        }
+      },
+    });
+    const sitemapPromise = runSitemapAiReadiness(target, modOpts);
+
+    // Start multiPageCrawl as soon as browserRecon + sitemapAiReadiness settle,
+    // running concurrently with slow 45s PageSpeed / CrUX / MDN collectors.
+    const crawlPromise: Promise<ModuleResult<MultiPageCrawlData>> = Promise.allSettled([
+      browserReconPromise,
+      sitemapPromise,
+    ]).then(([brSettled, smSettled]) => {
+      const br = unwrapSettled("browserRecon", brSettled, startedAtMs);
+      const sm = unwrapSettled("sitemapAiReadiness", smSettled, startedAtMs);
+      if (br.status !== "ok") {
+        return makeModuleResult<MultiPageCrawlData>("multiPageCrawl", "skipped", null, startedAtMs, {
+          reason: `Skipped because browserRecon status is "${br.status}"`,
+        });
+      }
+      return runMultiPageCrawl(target, {
         ...modOpts,
-        onPageReady: async ({ page, data }) => {
-          sharedUxCroResult = await runUxCroBrand(target, { ...modOpts, page });
-          if (!options.skipVisuals) {
-            sharedVisualResult = await runVisualCapture(target, {
-              auditId: options.auditId ?? target.registrableDomain,
-              outputDir: options.outputDir,
-              skipVisuals: false,
-              browserRecon: data,
-              uxCroBrand: sharedUxCroResult.data,
-              page,
-            });
-          }
-        },
-      }),
+        navLinks: br.data?.navLinks,
+        sitemapPaths: sm.data?.internalPaths,
+        onHtmlCaptured: recordCapturedHtml,
+      });
+    });
+
+    const settled = await Promise.allSettled([
+      browserReconPromise,
       runPageSpeed(target, modOpts),
       runCrux(target, modOpts),
       runDnsHygiene(target, modOpts),
       runMdnObservatory(target, modOpts),
       runOpenPageRank(target, modOpts),
-      runTranco(target, modOpts),
       runRdap(target, modOpts),
-      runCrtSubdomains(target, modOpts),
-      runSitemapAiReadiness(target, modOpts),
+      sitemapPromise,
       runWaybackHistory(target, modOpts),
+      crawlPromise,
     ]);
 
     const browserRecon = unwrapSettled("browserRecon", settled[0], startedAtMs);
     const pagespeed = unwrapSettled("pagespeed", settled[1], startedAtMs);
-    const sitemapAiReadiness = unwrapSettled("sitemapAiReadiness", settled[9], startedAtMs);
-    const waybackHistory = unwrapSettled("waybackHistory", settled[10], startedAtMs);
+    const sitemapAiReadiness = unwrapSettled("sitemapAiReadiness", settled[7], startedAtMs);
+    const waybackHistory = unwrapSettled("waybackHistory", settled[8], startedAtMs);
+    const multiPageCrawl = unwrapSettled("multiPageCrawl", settled[9], startedAtMs);
 
     // If browserRecon was served from cache, runUxCroBrand uses its own cache or loads once
     const uxCroBrand: ModuleResult<UxCroBrandData> =
@@ -108,36 +138,39 @@ export async function runStage1Recon(
             reason: `Skipped because browserRecon status is "${browserRecon.status}"`,
           }));
 
-    // Run Multi-Page Crawl & fallback Visual Capture (only if browserRecon hit cache / missed onPageReady)
-    const [crawlSettled, visualSettled] = await Promise.allSettled([
-      browserRecon.status === "ok"
-        ? runMultiPageCrawl(target, {
-            ...modOpts,
-            navLinks: browserRecon.data?.navLinks,
-            sitemapPaths: sitemapAiReadiness.data?.internalPaths,
+    // Fallback Visual Capture only if browserRecon hit cache / missed onPageReady
+    const visualCapture: ModuleResult<VisualCaptureData> = sharedVisualResult
+      ? sharedVisualResult
+      : browserRecon.status === "ok"
+        ? await runVisualCapture(target, {
+            auditId: options.auditId ?? target.registrableDomain,
+            outputDir: options.outputDir,
+            skipVisuals: options.skipVisuals,
+            browserRecon: browserRecon.data,
+            uxCroBrand: uxCroBrand.data,
+            pagespeed: pagespeed.data,
           })
-        : Promise.resolve(
-            makeModuleResult<MultiPageCrawlData>("multiPageCrawl", "skipped", null, startedAtMs, {
-              reason: `Skipped because browserRecon status is "${browserRecon.status}"`,
-            }),
-          ),
-      sharedVisualResult
-        ? Promise.resolve(sharedVisualResult)
-        : browserRecon.status === "ok"
-          ? runVisualCapture(target, {
-              auditId: options.auditId ?? target.registrableDomain,
-              outputDir: options.outputDir,
-              skipVisuals: options.skipVisuals,
-              browserRecon: browserRecon.data,
-              uxCroBrand: uxCroBrand.data,
-              pagespeed: pagespeed.data,
-            })
-          : Promise.resolve(
-              makeModuleResult<VisualCaptureData>("visualCapture", "skipped", null, startedAtMs, {
-                reason: `Skipped because browserRecon status is "${browserRecon.status}"`,
-              }),
-            ),
-    ]);
+        : makeModuleResult<VisualCaptureData>("visualCapture", "skipped", null, startedAtMs, {
+            reason: `Skipped because browserRecon status is "${browserRecon.status}"`,
+          });
+
+    const contactPages = Array.from(capturedHtmlPages.entries())
+      .map(([url, html]) => {
+        let priority = 2;
+        try {
+          const p = new URL(url).pathname.toLowerCase();
+          if (p === "/" || p === "") priority = 0;
+          else if (/\/(contact|about|team|get-a-quote|quote|book|booking)/i.test(p)) priority = 1;
+        } catch {
+          priority = 2;
+        }
+        return { url, html, priority };
+      })
+      .sort((a, b) => a.priority - b.priority)
+      .slice(0, 6)
+      .map(({ url, html }) => ({ url, html }));
+
+    const contactDiscovery = await runContactDiscovery(target, contactPages);
 
     const modules: Stage1Modules = {
       browserRecon,
@@ -146,14 +179,13 @@ export async function runStage1Recon(
       dnsHygiene: unwrapSettled("dnsHygiene", settled[3], startedAtMs),
       mdnObservatory: unwrapSettled("mdnObservatory", settled[4], startedAtMs),
       openPageRank: unwrapSettled("openPageRank", settled[5], startedAtMs),
-      tranco: unwrapSettled("tranco", settled[6], startedAtMs),
-      rdap: unwrapSettled("rdap", settled[7], startedAtMs),
-      crtSubdomains: unwrapSettled("crtSubdomains", settled[8], startedAtMs),
+      rdap: unwrapSettled("rdap", settled[6], startedAtMs),
       sitemapAiReadiness,
       uxCroBrand,
-      visualCapture: unwrapSettled("visualCapture", visualSettled, startedAtMs),
-      multiPageCrawl: unwrapSettled("multiPageCrawl", crawlSettled, startedAtMs),
+      visualCapture,
+      multiPageCrawl,
       waybackHistory,
+      contactDiscovery,
     };
 
     const healthScore = computeHealthScore(modules);

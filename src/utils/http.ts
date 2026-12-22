@@ -71,6 +71,90 @@ export async function fetchWithTimeout(
   }
 }
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function stripSensitiveHeadersOnCrossOrigin(
+  headersInit: HeadersInit | undefined,
+  fromOrigin: string,
+  toOrigin: string,
+): Headers {
+  const headers = new Headers(headersInit);
+  if (fromOrigin !== toOrigin) {
+    headers.delete("authorization");
+    headers.delete("cookie");
+  }
+  return headers;
+}
+
+/**
+ * Performs a fetch with manual redirect handling, validating every hop with
+ * `assertSafeResolvedUrl()` and stripping `authorization`/`cookie` on cross-origin hops.
+ */
+export async function fetchWithSafeRedirects(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number,
+  maxHops = 5,
+): Promise<{ response: Response; finalUrl: string; redirectCount: number }> {
+  let currentUrl = url;
+  let currentInit: RequestInit = { ...init, redirect: "manual" };
+  let redirectCount = 0;
+
+  while (true) {
+    await assertSafeResolvedUrl(currentUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    let response: Response;
+    try {
+      response = await fetch(currentUrl, {
+        ...currentInit,
+        redirect: "manual",
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!REDIRECT_STATUSES.has(response.status)) {
+      return { response, finalUrl: currentUrl, redirectCount };
+    }
+
+    const location = response.headers.get("location");
+    if (!location) {
+      return { response, finalUrl: currentUrl, redirectCount };
+    }
+
+    redirectCount += 1;
+    if (redirectCount > maxHops) {
+      throw new Error(`Too many redirects (${redirectCount} > ${maxHops}) for ${url}`);
+    }
+
+    const nextUrl = new URL(location, currentUrl).toString();
+    await assertSafeResolvedUrl(nextUrl);
+
+    const prevOrigin = new URL(currentUrl).origin;
+    const nextOrigin = new URL(nextUrl).origin;
+    const nextHeaders = stripSensitiveHeadersOnCrossOrigin(
+      currentInit.headers,
+      prevOrigin,
+      nextOrigin,
+    );
+
+    const method = (currentInit.method ?? "GET").toUpperCase();
+    const switchToGet =
+      response.status === 303 ||
+      ((response.status === 301 || response.status === 302) && method === "POST");
+
+    currentInit = {
+      ...currentInit,
+      headers: nextHeaders,
+      ...(switchToGet ? { method: "GET", body: undefined } : {}),
+    };
+    currentUrl = nextUrl;
+  }
+}
+
 export function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const name = (err as { name?: string }).name;

@@ -8,7 +8,11 @@ import type {
   NormalizedTarget,
 } from "../types/audit.js";
 import { TTL_48H_MS } from "../utils/cache.js";
-import { fetchWithTimeout, makeModuleResult, runWithCacheAndIsolation } from "../utils/http.js";
+import {
+  fetchWithSafeRedirects,
+  makeModuleResult,
+  runWithCacheAndIsolation,
+} from "../utils/http.js";
 import { assertSafePublicUrl } from "../utils/url.js";
 
 const SOURCE = "multiPageCrawl";
@@ -26,6 +30,7 @@ export interface MultiPageCrawlOptions {
   bypassCache?: boolean;
   navLinks?: BrowserReconNavLink[];
   sitemapPaths?: string[];
+  onHtmlCaptured?: (url: string, html: string) => void;
 }
 
 export function selectCommercialPaths(
@@ -250,7 +255,7 @@ export async function runMultiPageCrawl(
 
             try {
               assertSafePublicUrl(pageUrl);
-              const res = await fetchWithTimeout(
+              const { response: res, finalUrl } = await fetchWithSafeRedirects(
                 pageUrl,
                 {
                   headers: {
@@ -258,23 +263,26 @@ export async function runMultiPageCrawl(
                       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                     Accept: "*/*",
                   },
-                  redirect: "follow",
                 },
                 PAGE_TIMEOUT_MS,
               );
 
-              if (res.url) {
-                assertSafePublicUrl(res.url);
+              if (finalUrl) {
+                assertSafePublicUrl(finalUrl);
               }
 
               const redirectedTo =
-                res.url && res.url.replace(/\/+$/, "") !== pageUrl.replace(/\/+$/, "")
-                  ? res.url
+                finalUrl && finalUrl.replace(/\/+$/, "") !== pageUrl.replace(/\/+$/, "")
+                  ? finalUrl
                   : null;
 
               const rawText = await res.text();
               const html =
                 rawText.length > MAX_HTML_BYTES ? rawText.slice(0, MAX_HTML_BYTES) : rawText;
+
+              if (res.status < 400 && options.onHtmlCaptured) {
+                options.onHtmlCaptured(finalUrl || pageUrl, html);
+              }
 
               return parsePageDiagnostics(
                 pageUrl,

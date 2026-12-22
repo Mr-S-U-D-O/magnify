@@ -91,9 +91,11 @@ export async function runDnsHygiene(
       }
 
       const recommendedDmarcRecord =
-        dmarcStatus !== "enforced"
-          ? `v=DMARC1; p=quarantine; pct=100; adkim=r; aspf=r; rua=mailto:dmarc@${domain}`
-          : null;
+        dmarcStatus === "monitoring_only"
+          ? `v=DMARC1; p=quarantine; pct=25; rua=mailto:dmarc@${domain}; adkim=r; aspf=r`
+          : dmarcStatus === "missing"
+            ? `v=DMARC1; p=none; rua=mailto:dmarc@${domain}; adkim=r; aspf=r`
+            : null;
 
       return makeModuleResult<DnsHygieneData>(
         SOURCE,

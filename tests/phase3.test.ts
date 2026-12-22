@@ -317,9 +317,9 @@ describe("Pre-Phase-3 Accuracy Hardening", () => {
     ]);
   });
 
-  it("filters blog listicles and utility /book paths in Page-Gap Diff", () => {
+  it("filters blog listicles and marketplace utility paths while keeping /book in Page-Gap Diff", () => {
     expect(isBoilerplatePath("/hydro-jetting-drain-services-7-reasons-to-book-today")).toBe(true);
-    expect(isBoilerplatePath("/book")).toBe(true);
+    expect(isBoilerplatePath("/book")).toBe(false);
     expect(isBoilerplatePath("/become-a-professional")).toBe(true);
     expect(isBoilerplatePath("/services/leak-detection")).toBe(false);
   });

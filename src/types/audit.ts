@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { DiscoveredContact } from "../modules/contact-parser.js";
 
 export const ModuleStatusSchema = z.enum([
   "ok",
@@ -244,6 +245,13 @@ export interface HealthScoreBreakdown {
   excludedSignals: ExcludedSignal[];
 }
 
+export interface ContactDiscoveryData {
+  contacts: DiscoveredContact[];
+  phones: string[];
+  whatsappUrl: string | null;
+  pagesScanned: number;
+}
+
 export interface Stage1Modules {
   browserRecon: ModuleResult<BrowserReconData>;
   pagespeed: ModuleResult<PageSpeedData>;
@@ -251,9 +259,9 @@ export interface Stage1Modules {
   dnsHygiene: ModuleResult<DnsHygieneData>;
   mdnObservatory: ModuleResult<MdnObservatoryData>;
   openPageRank: ModuleResult<OpenPageRankData>;
-  tranco: ModuleResult<TrancoData>;
+  tranco?: ModuleResult<TrancoData>;
   rdap: ModuleResult<RdapData>;
-  crtSubdomains: ModuleResult<CrtSubdomainsData>;
+  crtSubdomains?: ModuleResult<CrtSubdomainsData>;
   sitemapAiReadiness: ModuleResult<SitemapAiReadinessData>;
   // V3.0 Deep Intelligence Modules (optional for V1/V2 backward compatibility)
   uxCroBrand?: ModuleResult<UxCroBrandData>;
@@ -262,6 +270,7 @@ export interface Stage1Modules {
   socialActivity?: ModuleResult<SocialActivityData>;
   paidAdSignals?: ModuleResult<PaidAdSignalsData>;
   waybackHistory?: ModuleResult<WaybackHistoryData>;
+  contactDiscovery?: ModuleResult<ContactDiscoveryData>;
 }
 
 // 11. UX, CRO, Brand & Accessibility (@axe-core/playwright)
@@ -340,6 +349,7 @@ export interface VisualCaptureData {
   competitor1Mobile?: VisualAssetFile;
   crops: VisualAssetFile[];
   annotations: VisualAnnotation[];
+  captureWarning?: string;
 }
 
 // 13. Multi-Page Deep Site Crawl (6-8 commercial pages)

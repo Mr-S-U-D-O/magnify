@@ -1,3 +1,4 @@
+import { computeAuditDeltaFromSummary } from "../analysis/audit-delta.js";
 import type { AuditRecord, LeadRecord, StoragePorts } from "../core/ports/repositories.js";
 import { transitionLeadState } from "../core/lifecycle/lead-state-machine.js";
 import type { BusinessScope, CompetitorSelectionResult, TargetQueryInfo } from "../serp/types.js";
@@ -27,7 +28,7 @@ import {
   type DiscoveredContact,
 } from "../modules/contact-parser.js";
 import { DEFAULT_PROMPTS } from "../prompts/default-prompts.js";
-import { computeIcpFit } from "../scoring/icp-fit.js";
+import { computeIcpFitFromReport } from "../scoring/icp-fit.js";
 import { newToken } from "../utils/id.js";
 import { generateOutreachEmailPair } from "./ai-email-writer.js";
 import {
@@ -173,7 +174,9 @@ export function buildAiCrmFields(report: FullAuditReportLike): AiCrmFields {
   }
 
   const googleRank = report.stage2?.selection?.prospectRanks?.googleRank ?? null;
-  const socialCount = (mods.socialActivity?.data?.channels ?? []).length;
+  const socialCount =
+    mods.socialActivity?.data?.activeChannelsCount ??
+    (mods.socialActivity?.data?.channels ?? []).filter((c) => c.status !== "not_detected").length;
   const dmarcStatus = mods.dnsHygiene?.data?.dmarcStatus ?? null;
   const mobilePerf = mods.pagespeed?.data?.mobile?.scores?.performance ?? null;
   const visParts: string[] = [];
@@ -470,12 +473,7 @@ export async function syncCompletedAuditToPorts(
       existingEmails.add(manualEmail);
     }
   }
-  const discovered =
-    (
-      report.stage1.modules as unknown as {
-        contactDiscovery?: { data?: { contacts?: DiscoveredContact[] } };
-      }
-    ).contactDiscovery?.data?.contacts ?? [];
+  const discovered = report.stage1.modules.contactDiscovery?.data?.contacts ?? [];
 
   for (const dc of discovered.slice(0, 5)) {
     const emailLower = dc.email.trim().toLowerCase();
@@ -498,14 +496,7 @@ export async function syncCompletedAuditToPorts(
   const contactsNow = await ports.leads.listContacts(lead.id);
   const primaryContact = contactsNow.find((c) => c.isPrimary) ?? contactsNow[0] ?? null;
 
-  const icp = report.v3HealthScore
-    ? computeIcpFit({
-        modules: report.stage1.modules,
-        v3HealthScore: report.v3HealthScore,
-        prospectGoogleRank: report.stage2?.selection?.prospectRanks?.googleRank ?? null,
-        pageGapCount: report.stage3?.pageGapDiff?.gaps?.length ?? 0,
-      })
-    : { score: 50, tier: "warm" as const };
+  const icp = computeIcpFitFromReport(report);
 
   const score = report.v3HealthScore?.overallScore ?? report.stage1.healthScore?.overallScore ?? null;
   const archetypeId = report.decisionEngine?.archetype?.id ?? null;
@@ -551,6 +542,31 @@ export async function syncCompletedAuditToPorts(
   const nowIso = new Date().toISOString();
   let audit: AuditRecord;
   if (existingAudit) {
+    const prevV3 = existingAudit.v3HealthScore ?? existingAudit.v2HealthScore;
+    const currMobLcpMs =
+      report.stage1.modules.pagespeed.status === "ok"
+        ? report.stage1.modules.pagespeed.data?.mobile?.vitals.lcpMs ?? null
+        : null;
+    const currDmarc =
+      report.stage1.modules.dnsHygiene.status === "ok"
+        ? report.stage1.modules.dnsHygiene.data?.dmarcStatus ?? null
+        : null;
+    const delta =
+      score !== null
+        ? computeAuditDeltaFromSummary(
+            {
+              v3HealthScore: score,
+              mobileLcpMs: currMobLcpMs,
+              dmarcStatus: currDmarc,
+              googleRank: report.stage2?.selection?.prospectRanks?.googleRank ?? null,
+            },
+            {
+              v3HealthScore: prevV3,
+              evidenceSummaryJson: existingAudit.evidenceSummaryJson,
+            },
+          )
+        : null;
+
     await ports.audits.update(existingAudit.id, {
       tier: "full_deep",
       v2HealthScore: report.stage1.healthScore?.overallScore ?? null,
@@ -559,6 +575,7 @@ export async function syncCompletedAuditToPorts(
       archetypeId,
       topCompetitorDomain: topComp,
       evidenceSummaryJson: JSON.stringify(summaryObj),
+      ...(delta ? { deltaVsPreviousJson: JSON.stringify(delta) } : {}),
       micrositeEnabled: existingAudit.micrositeEnabled ?? true,
       reviewedByOperatorAt: existingAudit.reviewedByOperatorAt ?? nowIso,
     });
@@ -607,6 +624,8 @@ export async function syncCompletedAuditToPorts(
 export function extractPhoneFromReport(report: FullAuditReportLike): string | null {
   const gbpPhone = report.stage2?.brandReputation?.data?.prospectGbp?.phone;
   if (gbpPhone && gbpPhone.trim()) return gbpPhone.trim();
+  const discoveredPhone = report.stage1.modules.contactDiscovery?.data?.phones?.[0];
+  if (discoveredPhone && discoveredPhone.trim()) return discoveredPhone.trim();
   const socialWa = report.stage1.modules.socialActivity?.data?.channels?.find(
     (c) => c.platform === "WhatsApp" && c.url,
   )?.url;

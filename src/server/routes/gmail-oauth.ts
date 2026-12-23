@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 import type { StoragePorts } from "../../core/ports/repositories.js";
-import { encryptSecret } from "../../outreach/crypto-vault.js";
+import { decryptSecret, encryptSecret } from "../../outreach/crypto-vault.js";
 import {
   buildGmailOAuthStartUrl,
   exchangeGmailOAuthCode,
+  fetchWithAbortTimeout,
   generatePkcePair,
   GMAIL_OAUTH_SCOPES,
 } from "../../outreach/gmail-oauth.js";
@@ -159,25 +160,34 @@ export function createGmailOAuthRoutes(options: {
         fetchFn,
       });
 
-      const profileRes = await fetchFn("https://gmail.googleapis.com/gmail/v1/users/me/profile", {
-        headers: { Authorization: `Bearer ${tokens.accessToken}` },
-      });
+      const profileRes = await fetchWithAbortTimeout(
+        "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+        {
+          headers: { Authorization: `Bearer ${tokens.accessToken}` },
+        },
+        15_000,
+        fetchFn,
+      );
       if (!profileRes.ok) {
         const errTxt = await profileRes.text();
         throw new Error(
           `Could not read Gmail profile (${profileRes.status}). Make sure Gmail API is enabled in Google Cloud Console. Details: ${errTxt.slice(0, 180)}`,
         );
       }
-      const profile = (await profileRes.json()) as {
+      const profile = (await profileRes.json().catch(() => null)) as {
         emailAddress?: string;
         historyId?: string;
-      };
+      } | null;
 
       const ports = options.getPorts(c.env);
       const op = await ports.operators.ensureDefaultOperator(options.getOperatorEmail(c.env));
-      const senderEmail = (profile.emailAddress ?? op.email).toLowerCase();
-      const accountType = senderEmail.endsWith("@gmail.com") ? "gmail_consumer" : "google_workspace";
+      const senderEmail = (profile?.emailAddress ?? op.email).toLowerCase();
+      const accountType =
+        senderEmail.endsWith("@gmail.com") || senderEmail.endsWith("@googlemail.com")
+          ? "gmail_consumer"
+          : "google_workspace";
       const todayLocal = new Intl.DateTimeFormat("en-CA", { timeZone: op.timezone }).format(new Date());
+      const aad = `${op.id}:${senderEmail}`;
 
       await ports.oauth.upsertConnection({
         operatorId: op.id,
@@ -186,10 +196,10 @@ export function createGmailOAuthRoutes(options: {
         senderName: op.displayName,
         accountType,
         scopes: [...GMAIL_OAUTH_SCOPES],
-        accessTokenEnc: await encryptSecret(tokens.accessToken, encKey),
-        refreshTokenEnc: await encryptSecret(tokens.refreshToken, encKey),
+        accessTokenEnc: await encryptSecret(tokens.accessToken, encKey, aad),
+        refreshTokenEnc: await encryptSecret(tokens.refreshToken, encKey, aad),
         tokenExpiresAt: new Date(Date.now() + tokens.expiresInSec * 1000).toISOString(),
-        gmailHistoryId: profile.historyId ?? null,
+        gmailHistoryId: profile?.historyId ?? null,
         status: "connected",
         dailySentResetDate: todayLocal,
       });
@@ -218,6 +228,52 @@ export function createGmailOAuthRoutes(options: {
         lastSyncedAt: cn.lastSyncedAt,
       })),
     });
+  });
+
+  router.post("/disconnect", async (c) => {
+    const ports = options.getPorts(c.env);
+    const op = await ports.operators.ensureDefaultOperator(options.getOperatorEmail(c.env));
+    const body = (await c.req.json().catch(() => ({}))) as { connectionId?: string };
+    const conns = await ports.oauth.listByOperator(op.id);
+    const target = body.connectionId
+      ? conns.find((cn) => cn.id === body.connectionId)
+      : conns.find((cn) => cn.status === "connected") ?? conns[0];
+
+    if (!target) {
+      return c.json({ ok: true, disconnectedId: null });
+    }
+
+    const encKey = options.getEncryptionKey(c.env);
+    const fetchFn = options.fetchFn ?? globalThis.fetch;
+    if (encKey && target.refreshTokenEnc) {
+      try {
+        const aad = `${target.operatorId}:${target.senderEmail}`;
+        const refreshToken = await decryptSecret(target.refreshTokenEnc, encKey, aad);
+        if (refreshToken) {
+          await fetchWithAbortTimeout(
+            "https://oauth2.googleapis.com/revoke",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              body: new URLSearchParams({ token: refreshToken }).toString(),
+            },
+            8_000,
+            fetchFn,
+          );
+        }
+      } catch (err) {
+        console.warn(
+          `[Gmail OAuth WARN] Best-effort token revoke failed for ${target.senderEmail}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    await ports.oauth.update(target.id, {
+      status: "revoked",
+      accessTokenEnc: "",
+      refreshTokenEnc: "",
+    });
+    return c.json({ ok: true, disconnectedId: target.id });
   });
 
   return router;

@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Superseded by V4 2-Step Architecture:** Historical 6-route UI matrix. The active SPA uses 3 primary routes (`#/sheet`, `#/outreach`, `#/settings`) plus `#/audits/:id` with 2-step outreach (`Email 1` PDF + `Email 2` micropage).
+
 # Magnify UI Use-Case Matrix (U1–U11)
 
 All operator journeys run across 6 active SPA routes (`#/sheet`, `#/audits/:id`, `#/outreach`, `#/inbox`, `#/pipeline`, `#/settings`) under the neutral paper anti-slop design system (`#F7F8FA` canvas, `#FFFFFF` cards, `#03192A` ink, `#FE8C08` signal orange, sentence-case labels, `400`/`500`/`600` weights, `tabular-nums`, zero external font CDN calls).

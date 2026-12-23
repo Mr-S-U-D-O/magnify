@@ -10,12 +10,10 @@
 4. Engine synthesizes direct, concrete, DIY-ready actionable fixes via Gemini Flash (strictly grounded in verified telemetry).
 5. Engine compiles everything into a clean, print-locked PDF report saved locally to `./output/`.
 
-## 2. Strictly Out of Scope (V1)
-- **NO email sending**, NO cold email copywriting, NO SMTP or CRM automation. Outreach is handled manually by the founder.
-- **NO paid APIs**, NO SaaS login, NO billing, NO cloud hosting overhead for V1.
-- **NO fancy UI polish early on.** Accuracy, data validity, and PDF quality are #1.
-  - Build **CLI-first** (Phases 1–3).
-  - Add a **minimal local web UI** (Phase 4) purely as an input form + **"30-second accuracy review gate"** before exporting the final PDF.
+## 2. Scope (V4)
+- **Local South African service businesses:** Trades, clinics, contractors, and local service providers.
+- **Strictly Drafts-Only Gmail Outreach:** Magnify creates 2-step Gmail drafts (`Email 1` with 2-page PDF brief attached; `Email 2` same-thread reply with custom `/r/:slug` micropage) and tracks replies/opens/conversions, while NEVER auto-sending emails.
+- **$0/month Free-Tier Stack:** Cloudflare Workers Free (D1 + R2), GitHub Actions (`ubuntu-latest`), local Node/Playwright fallback, and free-tier audit APIs.
 
 ## 3. Non-Negotiable Accuracy Contract
 1. **Tri-State Module Wrapper:** Every data module must return a typed wrapper with `status: "ok" | "blocked" | "insufficient_data" | "timeout" | "error"`, strict timeouts, and `Promise.allSettled()` isolation so one failing source never crashes an audit.

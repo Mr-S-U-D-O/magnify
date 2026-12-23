@@ -31,19 +31,13 @@ export interface PsiResponseJson {
   };
 }
 
-const LEAN_FIELDS_PROJECTION =
-  "lighthouseResult.categories(performance,seo,accessibility,best-practices)," +
-  "lighthouseResult.audits(largest-contentful-paint,cumulative-layout-shift,total-blocking-time,first-contentful-paint)";
-
 /**
- * Builds the Google PageSpeed Insights v5 URL. When `leanFieldsProjection` is true
- * (used on Cloudflare Workers Free), projects only categories & 4 core vitals so
- * responses shrink from ~1MB to <15KB.
+ * Builds the Google PageSpeed Insights v5 URL.
  */
 export function buildPageSpeedApiUrl(
   targetUrl: string,
   strategy: "mobile" | "desktop",
-  options: { apiKey?: string; leanFieldsProjection?: boolean } = {},
+  options: { apiKey?: string } = {},
 ): string {
   const params = new URLSearchParams({
     url: targetUrl,
@@ -54,9 +48,6 @@ export function buildPageSpeedApiUrl(
   }
   if (options.apiKey) {
     params.set("key", options.apiKey);
-  }
-  if (options.leanFieldsProjection) {
-    params.set("fields", LEAN_FIELDS_PROJECTION);
   }
   return `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${params.toString()}`;
 }

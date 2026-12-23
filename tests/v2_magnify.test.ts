@@ -235,7 +235,7 @@ describe("V2.0 Hono API Routes (DELETE, inline PDF, JSON export, System Status)"
     expect(stRes.status).toBe(200);
     const stJson = (await stRes.json()) as { brand: string; appVersion: string; apis: Record<string, unknown> };
     expect(stJson.brand).toBe("Magnify");
-    expect(stJson.appVersion).toBe("3.1.0");
+    expect(stJson.appVersion).toBe("4.0.0");
     expect(JSON.stringify(stJson)).not.toContain("opr_live_");
 
     // Inline PDF (serves 2-page Executive Brief)

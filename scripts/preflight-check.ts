@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-export const WORKER_FREE_BUNDLE_LIMIT_BYTES = 10 * 1024 * 1024; // 10 MB Cloudflare Workers Free limit
+export const WORKER_FREE_BUNDLE_LIMIT_BYTES = 3 * 1024 * 1024; // 3 MB Cloudflare Workers Free limit
 
 export interface PreflightResult {
   passed: boolean;
@@ -37,13 +37,16 @@ const FORBIDDEN_WORKER_MODULES = [
   "src/prompts/prompt-loader",
 ];
 
+export const DRAFTS_ONLY_FORBIDDEN_RE =
+  /messages\/send|users\.messages\.send|auth\/gmail\.send|["']gmail\.send["']|drafts\/send|users\.drafts\.send|api\.resend\.com|api\.sendgrid\.com|api\.postmarkapp\.com|api\.mailgun\.net|\bnodemailer\b|\bsend_email\b/;
+
 function walkTsFiles(dir: string): string[] {
   const out: string[] = [];
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) out.push(...walkTsFiles(full));
-    else if (entry.isFile() && /\.(ts|tsx|js|mjs)$/.test(entry.name)) out.push(full);
+    else if (entry.isFile() && /\.(ts|tsx|js|mjs|mts|cts)$/.test(entry.name)) out.push(full);
   }
   return out;
 }
@@ -133,9 +136,11 @@ async function measureWorkerBundleSize(
 export async function runPreflightChecks(options?: {
   cwd?: string;
   env?: Record<string, string | undefined>;
+  strictDeploy?: boolean;
 }): Promise<PreflightResult> {
   const cwd = options?.cwd ?? process.cwd();
   const env = options?.env ?? process.env;
+  const strictDeploy = options?.strictDeploy === true;
   const errors: string[] = [];
   const warnings: string[] = [];
 
@@ -151,7 +156,7 @@ export async function runPreflightChecks(options?: {
         main?: string;
         observability?: { enabled?: boolean; traces?: { enabled?: boolean } };
         triggers?: { crons?: string[] };
-        d1_databases?: Array<{ binding?: string }>;
+        d1_databases?: Array<{ binding?: string; database_id?: string }>;
         r2_buckets?: Array<{ binding?: string }>;
       };
       const hasMain = parsed.main === "src/worker/index.ts";
@@ -161,6 +166,11 @@ export async function runPreflightChecks(options?: {
       const hasR2 = Array.isArray(parsed.r2_buckets) && parsed.r2_buckets.some((r) => r.binding === "ARTIFACTS_BUCKET");
       wranglerValid = hasMain && hasObs && hasCron && hasD1 && hasR2;
       if (!wranglerValid) errors.push("wrangler.jsonc is missing required main/observability/cron/D1/R2 bindings");
+      if (raw.includes("REPLACE_WITH_D1_DATABASE_ID")) {
+        const msg = "wrangler.jsonc still contains placeholder REPLACE_WITH_D1_DATABASE_ID — configure your real D1 database_id before deploying.";
+        if (strictDeploy) errors.push(msg);
+        else warnings.push(msg);
+      }
     } catch (err) {
       errors.push(`Invalid wrangler.jsonc: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -179,7 +189,10 @@ export async function runPreflightChecks(options?: {
     const dynamicRe = /import\s*\(\s*["']([^"']+)["']\s*\)/g;
     const specs: string[] = [];
     let m: RegExpExecArray | null;
-    while ((m = staticRe.exec(content)) !== null) specs.push(m[1]!);
+    while ((m = staticRe.exec(content)) !== null) {
+      if (/^(?:import|export)\s+type\b/.test(m[0].trim())) continue;
+      specs.push(m[1]!);
+    }
     while ((m = dynamicRe.exec(content)) !== null) specs.push(m[1]!);
 
     for (const spec of specs) {
@@ -198,7 +211,7 @@ export async function runPreflightChecks(options?: {
     errors.push(`Worker bundle purity violation: ${forbiddenImports.join(", ")}`);
   }
 
-  // 3. Measure Worker bundle size (< 10 MB Cloudflare Workers Free limit)
+  // 3. Measure Worker bundle size (< 3 MB Cloudflare Workers Free limit)
   let workerBundleBytes: number | null = null;
   let workerBundleWithinLimit = true;
   if (fs.existsSync(workerEntry)) {
@@ -211,7 +224,7 @@ export async function runPreflightChecks(options?: {
     } else if (workerBundleBytes !== null && workerBundleBytes >= WORKER_FREE_BUNDLE_LIMIT_BYTES) {
       workerBundleWithinLimit = false;
       errors.push(
-        `Worker bundle size (${(workerBundleBytes / (1024 * 1024)).toFixed(2)} MB) exceeds 10 MB Free limit`,
+        `Worker bundle size (${(workerBundleBytes / (1024 * 1024)).toFixed(2)} MB) exceeds 3 MB Free limit`,
       );
     }
   }
@@ -220,7 +233,7 @@ export async function runPreflightChecks(options?: {
   let draftsOnlyVerified = true;
   for (const file of walkTsFiles(path.join(cwd, "src"))) {
     const content = fs.readFileSync(file, "utf8");
-    if (/messages\/send|users\.messages\.send|auth\/gmail\.send|["']gmail\.send["']/.test(content)) {
+    if (DRAFTS_ONLY_FORBIDDEN_RE.test(content)) {
       draftsOnlyVerified = false;
       errors.push(`Drafts-only invariant violated in ${path.relative(cwd, file)}`);
     }
@@ -281,6 +294,17 @@ export async function runPreflightChecks(options?: {
             errors.push(`Expected hardening indexes from 0003_hardening.sql missing: ${missing0003.join(", ")}`);
           }
         }
+        if (migrationFiles.includes("0004_two_step_outreach.sql")) {
+          const idxNames = new Set(indexes.map((r) => r.name));
+          const required0004 = [
+            "idx_outreach_active_lead_step",
+            "idx_outreach_conn_status_sent",
+          ];
+          const missing0004 = required0004.filter((n) => !idxNames.has(n));
+          if (missing0004.length > 0) {
+            errors.push(`Expected 2-step outreach indexes from 0004_two_step_outreach.sql missing: ${missing0004.join(", ")}`);
+          }
+        }
         db.close();
       } catch (err) {
         errors.push(`Migration failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -318,14 +342,15 @@ const isCli =
   path.resolve(process.argv[1]).endsWith("preflight-check.ts");
 
 if (isCli) {
-  runPreflightChecks().then((res) => {
+  const strictDeploy = process.argv.includes("--strict-deploy");
+  runPreflightChecks({ strictDeploy }).then((res) => {
     console.log("=== Magnify V4 Preflight Check ===");
     console.log(`Wrangler config valid: ${res.wranglerValid}`);
     console.log(`Worker bundle pure (zero Playwright/node:fs/node:net/node:dns): ${res.workerPure}`);
     console.log(
       `Worker bundle size: ${
         res.workerBundleBytes !== null
-          ? `${(res.workerBundleBytes / 1024).toFixed(1)} KB (< 10 MB: ${res.workerBundleWithinLimit})`
+          ? `${(res.workerBundleBytes / 1024).toFixed(1)} KB (< 3 MB: ${res.workerBundleWithinLimit})`
           : "skipped"
       }`,
     );

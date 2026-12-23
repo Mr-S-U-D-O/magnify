@@ -79,13 +79,51 @@ export async function createLocalStoragePorts(options: {
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS _magnify_migrations (
+      name TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    );
+  `);
+
   const migrationsDir = path.resolve(process.cwd(), "migrations");
   const migrationFiles = (await fsp.readdir(migrationsDir))
     .filter((f) => f.endsWith(".sql"))
     .sort((a, b) => a.localeCompare(b));
+  const checkAppliedStmt = db.prepare("SELECT 1 FROM _magnify_migrations WHERE name = ?");
+  const markAppliedStmt = db.prepare(
+    "INSERT OR IGNORE INTO _magnify_migrations (name, applied_at) VALUES (?, ?)",
+  );
+
   for (const migrationFile of migrationFiles) {
+    if (checkAppliedStmt.get(migrationFile)) {
+      continue;
+    }
     const migrationSql = await fsp.readFile(path.join(migrationsDir, migrationFile), "utf-8");
-    db.exec(migrationSql);
+    try {
+      db.exec(migrationSql);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // Bootstrap support for pre-existing local DBs created before _magnify_migrations existed
+      if (!msg.includes("duplicate column name:")) {
+        throw err;
+      }
+      const statements = migrationSql
+        .split(/;\s*(?:\r?\n|$)/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const stmt of statements) {
+        try {
+          db.exec(`${stmt};`);
+        } catch (stmtErr) {
+          const stmtMsg = stmtErr instanceof Error ? stmtErr.message : String(stmtErr);
+          if (!stmtMsg.includes("duplicate column name:")) {
+            throw stmtErr;
+          }
+        }
+      }
+    }
+    markAppliedStmt.run(migrationFile, new Date().toISOString());
   }
 
   const driver = new NodeSqliteDriver(db);
@@ -133,8 +171,8 @@ export async function createLocalStoragePorts(options: {
 
         const evidenceSummary = buildFullAuditEvidenceSummary(report);
 
-        const existingBySlug = await ports.audits.getBySlug(domain);
-        const publicSlug = existingBySlug ? `${domain}-${newToken(4)}` : domain;
+        const slugBase = domain.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "audit";
+        const publicSlug = `${slugBase}-${newToken(8)}`;
 
         const audit = await ports.audits.create({
           leadId: lead.id,

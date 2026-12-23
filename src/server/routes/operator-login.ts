@@ -170,7 +170,7 @@ export function createOperatorLoginRoutes(config: OperatorLoginConfig) {
       email_verified?: boolean;
     };
     const verifiedEmail = userInfo.email?.trim().toLowerCase() ?? "";
-    if (!verifiedEmail || userInfo.email_verified === false) {
+    if (!verifiedEmail || userInfo.email_verified !== true) {
       return c.json({ error: "Google account email is missing or unverified" }, 403);
     }
 
@@ -212,9 +212,11 @@ export function createOperatorLoginRoutes(config: OperatorLoginConfig) {
   });
 
   router.get("/logout", (c) => {
-    const secure = isHttpsRequest(c.req.url, c.req.header("x-forwarded-proto"));
-    c.header("Set-Cookie", formatSessionCookie("", 0, secure));
-    return c.redirect("/", 302);
+    c.header("Cache-Control", "no-store");
+    return c.html(
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex, nofollow"><title>Sign out — Magnify</title></head><body style="font-family:system-ui;max-width:420px;margin:72px auto;padding:20px;"><h2>Sign out of Magnify</h2><p>Click below to sign out of your operator session.</p><form method="POST" action="/auth/google/logout"><button type="submit" style="padding:10px 18px;font-size:15px;cursor:pointer;">Sign out</button></form></body></html>`,
+      200,
+    );
   });
 
   return router;

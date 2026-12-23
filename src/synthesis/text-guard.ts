@@ -1,5 +1,17 @@
+import {
+  HALLUCINATED_METRIC_PATTERNS,
+  INTERNAL_JARGON_PATTERNS,
+  containsHallucinatedMetric,
+  containsInternalJargon,
+} from "./guard-patterns.js";
 import { lintAndCleanClientCopy } from "./client-copy-linter.js";
-export { lintAndCleanClientCopy };
+export {
+  HALLUCINATED_METRIC_PATTERNS,
+  INTERNAL_JARGON_PATTERNS,
+  containsHallucinatedMetric,
+  containsInternalJargon,
+  lintAndCleanClientCopy,
+};
 
 import type {
   ActionableFix,
@@ -21,12 +33,6 @@ const CHAR_LIMITS = {
   fixSnippet: 190,
 } as const;
 
-const HALLUCINATED_METRIC_PATTERNS: RegExp[] = [
-  /\b\d[\d,]*\s+(monthly\s+)?(searches|visitors|clicks|backlinks)\b/i,
-  /[$R£€]\s*\d[\d,]*/i,
-  /\b\d+(?:\.\d+)?%\s+(?:more|increase|lift|boost|higher|conversion|traffic|leads|revenue)\b/i,
-];
-
 /**
  * Truncates text cleanly at a word boundary without exceeding `maxLen`.
  */
@@ -39,10 +45,6 @@ export function truncateAtWordBoundary(text: string, maxLen: number): string {
     return `${slice.slice(0, lastSpace).trim()}…`;
   }
   return `${slice.trim()}…`;
-}
-
-export function containsHallucinatedMetric(text: string): boolean {
-  return HALLUCINATED_METRIC_PATTERNS.some((re) => re.test(text));
 }
 
 function enforceFixLimits(fix: ActionableFix): ActionableFix {
@@ -138,19 +140,6 @@ export function applyTextGuardAndAntiHallucination(
     },
     warnings,
   };
-}
-
-const INTERNAL_JARGON_PATTERNS: RegExp[] = [
-  /\bbrowserRecon\b/i,
-  /\bStage\s+[1-4]\b/i,
-  /\bPage-Gap\s+Diff\b/i,
-  /\bCrUX\s+404\b/i,
-  /\bOpen\s+PageRank\s+decimal\b/i,
-  /\bSERP\s+API\b/i,
-];
-
-export function containsInternalJargon(text: string): boolean {
-  return INTERNAL_JARGON_PATTERNS.some((re) => re.test(text));
 }
 
 function enforceClientFixLimits(fix: ClientFixCard): ClientFixCard {

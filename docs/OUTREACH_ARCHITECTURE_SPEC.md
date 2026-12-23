@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Superseded by V4 2-Step Architecture:** Historical V4 planning spec. Refer to [README.md](../README.md), [ARCHITECTURE.md](./ARCHITECTURE.md), and [SYSTEM_REPORT.md](./SYSTEM_REPORT.md) for the implemented 2-step outreach system (4-step campaigns and `prescreen.ts` were removed).
+
 # Magnify — Comprehensive System Walkthrough, Improvement Plan & Free-Tier Outreach Platform Specification
 
 **Status:** Canonical Architecture & Engineering Specification (No Code Edits)  

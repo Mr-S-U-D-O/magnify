@@ -1,17 +1,23 @@
-# Magnify — End-to-End System Report (V3.1)
+# Magnify — End-to-End System Report (V4.0)
 
 ---
 
 ## 1. Executive Overview & Design Philosophy
 
-**Magnify V3.0** is a local-first, `$0/month` recurring-cost digital intelligence & dual-PDF client reporting system. Given a business URL (plus optional keyword, city, country, and business scope), Magnify runs **18-module** technical, UX/CRO, visual screenshot/annotation, multi-page crawl, brand/GBP review, social footprint, paid ad, and Wayback history reconnaissance; discovers and verifies real competitors via live Google & Bing SERPs; computes a **6-pillar client score** and **Strategic Archetype + 30-60-90 Day Decision Matrix**; and renders **two print-locked, agency-branded A4 PDFs**:
-1. **Executive Snapshot Brief (`<domain>-executive-brief.pdf` — Locked 2 Pages A4)** for initial outreach.
-2. **Full Strategic Growth Dossier (`<domain>-full-dossier.pdf` — Locked 8 Pages A4)** for deep-dive sales/discovery calls.
+**Magnify V4.0** is a `$0/month` digital intelligence, dual-PDF client reporting, and **2-step drafts-only Gmail outreach** platform built for local South African service businesses. It runs on **Cloudflare Workers Free (D1 + R2)** for the control plane and **GitHub Actions** (plus optional local residential poller) for Playwright Chromium audits and dual-PDF compilation.
 
-### What Magnify Deliberately Excludes
-- **No outreach automation:** No email sending, cold email copywriting, SMTP, or CRM integrations.
-- **No paid SaaS dependencies:** No recurring API subscriptions, user auth, billing, or cloud hosting overhead.
-- **Local-first residential execution:** Runs directly on the operator's machine (`Node.js` + `Playwright` Chromium), avoiding serverless timeouts, datacenter IP blocks, and remote PDF rendering latency.
+### Core V4 Deliverables & Modules
+- **2-Step Outreach (`src/outreach/two-step-outreach.ts`):**
+  1. **Email 1 (`email1_brief`):** Plain-text intro with real local numbers + **2-page Executive Brief PDF attached** to the Gmail draft.
+  2. **Email 2 (`email2_micropage`):** Same-thread Gmail reply draft triggered after prospect reply, linking their custom dynamic **Micropage (`/r/:slug`)**.
+- **Split Modular Architecture:**
+  - SQL repositories split under `src/adapters/sqlite/repos/*` with atomic `SqlDriver.batch()`.
+  - Outreach API routes split under `src/server/routes/outreach/*`.
+  - Cloudflare Worker routes split under `src/worker/routes/*`, `src/worker/cron.ts`, `src/worker/helpers.ts`, and `src/worker/d1-report-fallback.ts`.
+  - Leads Sheet SPA split under `src/server/views/sheet/*`.
+  - Shared Worker-pure schemas (`src/shared/api-schemas.ts`), schema allowlist (`src/constants/schema-types.ts`), and text-guard patterns (`src/synthesis/guard-patterns.ts`).
+  - Additive D1 migrations: `migrations/0001_init.sql` through `migrations/0004_two_step_outreach.sql`.
+  - Legacy `tranco.ts`, `crt-subdomains.ts`, `svg-charts.ts`, `draft-scheduler.ts`, `default-sequences.ts`, and `papaparse` have been removed.
 
 ### The Non-Negotiable Accuracy Contract
 1. **Tri-State `ModuleResult<T>` Isolation:** Every data module executes inside `Promise.allSettled()` with an explicit `AbortController` timeout and returns `status: "ok" | "blocked" | "insufficient_data" | "timeout" | "error" | "skipped"`.

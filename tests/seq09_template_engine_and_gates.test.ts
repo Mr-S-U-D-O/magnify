@@ -12,7 +12,10 @@ import {
   ALLOWED_OUTREACH_VARIABLES,
   renderMustacheTemplate,
 } from "../src/outreach/template-engine.js";
-import { SEED_OUTREACH_TEMPLATES } from "../src/outreach/default-sequences.js";
+import {
+  buildDeterministicEmail1,
+  buildDeterministicFollowUp,
+} from "../src/outreach/ai-email-writer.js";
 
 function makeFullContext(overrides: Partial<OutreachVariableContext> = {}): OutreachVariableContext {
   return {
@@ -107,17 +110,34 @@ describe("Seq09 — 4-Stage Pre-Draft Hard Gate", () => {
     expect(res.renderedText).toContain("https://audit.agency.co.za/unsubscribe/tok_abc");
   });
 
-  it("all 4 default cold sequence templates pass all 4 gates cleanly", () => {
-    expect(SEED_OUTREACH_TEMPLATES.length).toBe(4);
+  it("deterministic 2-step emails pass all 4 pre-send gates cleanly", () => {
     const ctx = makeFullContext();
-    for (const tpl of SEED_OUTREACH_TEMPLATES) {
+    const email1 = buildDeterministicEmail1({
+      domain: "macramos.co.za",
+      companyName: "MacRamos Plumbing",
+      firstName: "Thabo",
+      topFinding: "Missing DMARC email protection",
+      lcpText: "4.2s",
+      senderName: "Mosa",
+    });
+    const followUp = buildDeterministicFollowUp({
+      domain: "macramos.co.za",
+      companyName: "MacRamos Plumbing",
+      firstName: "Thabo",
+      micrositeUrl: ctx.lead_magnet_url!,
+      senderName: "Mosa",
+      topFinding: "Missing DMARC email protection",
+    });
+    for (const tpl of [email1, followUp]) {
       const res = renderAndValidateOutreachEmail({
-        subjectTemplate: tpl.subjectTemplate,
-        bodyTextTemplate: tpl.bodyTextTemplate,
+        subjectTemplate: tpl.subject,
+        bodyTextTemplate: tpl.bodyText,
         context: ctx,
         physicalPostalAddress: "12 Bree St, Cape Town, 8001",
+        requirePostalAddress: true,
+        requireRealUnsubscribeUrl: true,
       });
-      expect(res.ok).toBe(true);
+      expect(res.ok, res.errors.join("; ")).toBe(true);
       expect(res.lintWarnings).toEqual([]);
     }
   });

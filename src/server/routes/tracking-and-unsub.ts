@@ -8,7 +8,7 @@ const TRANSPARENT_GIF_1X1 = new Uint8Array([
   0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0, 59,
 ]);
 
-const SCANNER_UA_RE = /(barracuda|mimecast|proofpoint|outlook-ios|outlook-android|slackbot|discordbot|headlesschrome)/i;
+const SCANNER_UA_RE = /(barracuda|mimecast|proofpoint|slackbot|discordbot|headlesschrome)/i;
 const IMAGE_PROXY_UA_RE = /(googleimageproxy|ggpht\.com|applewebkit.*icloud|mpp)/i;
 
 async function hashIpDaily(ip: string, salt: string): Promise<string> {
@@ -64,27 +64,41 @@ export async function createSignedUnsubscribeToken(
   return `${bodyB64}.${toB64Url(new Uint8Array(sig))}`;
 }
 
+async function verifySingleUnsubscribeSecret(
+  bodyB64: string,
+  sigB64: string,
+  secret: string,
+): Promise<boolean> {
+  const cleanSecret = secret.trim();
+  if (!cleanSecret) return false;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(cleanSecret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  return crypto.subtle.verify(
+    "HMAC",
+    key,
+    fromB64Url(sigB64),
+    new TextEncoder().encode(bodyB64),
+  );
+}
+
 export async function verifySignedUnsubscribeToken(
   token: string,
   secret: string,
+  previousSecret?: string,
 ): Promise<UnsubscribePayload | null> {
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [bodyB64, sigB64] = parts as [string, string];
   try {
-    const key = await crypto.subtle.importKey(
-      "raw",
-      new TextEncoder().encode(secret),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["verify"],
-    );
-    const valid = await crypto.subtle.verify(
-      "HMAC",
-      key,
-      fromB64Url(sigB64),
-      new TextEncoder().encode(bodyB64),
-    );
+    let valid = await verifySingleUnsubscribeSecret(bodyB64, sigB64, secret);
+    if (!valid && previousSecret?.trim()) {
+      valid = await verifySingleUnsubscribeSecret(bodyB64, sigB64, previousSecret);
+    }
     if (!valid) return null;
     const parsed = JSON.parse(new TextDecoder().decode(fromB64Url(bodyB64))) as UnsubscribePayload;
     if (parsed.exp && Date.now() > parsed.exp) return null;
@@ -133,8 +147,9 @@ export function createTrackingPixelRoutes(options: {
         const elapsedMs = Date.now() - Date.parse(oe.sentAt);
         const isImmediateOrScanner = elapsedMs < 12_000 || SCANNER_UA_RE.test(ua);
         const viaImageProxy = IMAGE_PROXY_UA_RE.test(ua);
+        const isProxyOrBot = isImmediateOrScanner || viaImageProxy;
 
-        const eventType = isImmediateOrScanner
+        const eventType = isProxyOrBot
           ? "pixel_open_proxy_or_bot"
           : "pixel_open_likely_human";
 
@@ -155,7 +170,7 @@ export function createTrackingPixelRoutes(options: {
           firstOpenedAt: oe.firstOpenedAt ?? nowIso,
           lastOpenedAt: nowIso,
           openCount: oe.openCount + 1,
-          humanLikelyOpenCount: oe.humanLikelyOpenCount + (isImmediateOrScanner ? 0 : 1),
+          humanLikelyOpenCount: oe.humanLikelyOpenCount + (isProxyOrBot ? 0 : 1),
         });
       } catch {
         // Non-fatal: pixel response must always succeed
@@ -205,12 +220,17 @@ const UNSUB_SECURITY_HEADERS = {
 export function createUnsubscribeRoutes(options: {
   getPorts: (env: unknown) => StoragePorts;
   getSecret: (env: unknown) => string;
+  getPreviousSecret?: (env: unknown) => string;
 }) {
   const router = new Hono();
 
   router.get("/:signedToken", async (c) => {
     const token = c.req.param("signedToken");
-    const payload = await verifySignedUnsubscribeToken(token, options.getSecret(c.env));
+    const payload = await verifySignedUnsubscribeToken(
+      token,
+      options.getSecret(c.env),
+      options.getPreviousSecret?.(c.env),
+    );
     if (!payload) {
       return c.text("Invalid or expired unsubscribe link.", 400, UNSUB_SECURITY_HEADERS);
     }
@@ -226,7 +246,11 @@ export function createUnsubscribeRoutes(options: {
 
   router.post("/:signedToken", async (c) => {
     const token = c.req.param("signedToken");
-    const payload = await verifySignedUnsubscribeToken(token, options.getSecret(c.env));
+    const payload = await verifySignedUnsubscribeToken(
+      token,
+      options.getSecret(c.env),
+      options.getPreviousSecret?.(c.env),
+    );
     if (!payload) {
       return c.text("Invalid or expired unsubscribe link.", 400, UNSUB_SECURITY_HEADERS);
     }

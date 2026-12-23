@@ -6,6 +6,7 @@ import { createLocalStoragePorts } from "../src/adapters/local/local-repositorie
 import type { StoragePorts } from "../src/core/ports/repositories.js";
 import { createApp } from "../src/server/app.js";
 import { encryptSecret } from "../src/outreach/crypto-vault.js";
+import { ensureTwoStepSystemSequence } from "../src/outreach/two-step-outreach.js";
 
 const TEST_ENC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -124,49 +125,24 @@ describe("Seq12 — Connected Outreach REST API Surface & 11-Metric Solo-Agency 
     const updatedLeadAfterApprove = await ports.leads.getById(leadId);
     expect(updatedLeadAfterApprove?.lifecycleState).toBe("ready_for_outreach");
 
-    // 4. Create Template & 4-Step Campaign
-    const tplRes = await app.request("/api/templates", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        name: "Dental Opener",
-        subjectTemplate: "Quick note on {{domain}}",
-        bodyTextTemplate:
-          'Hi {{first_name | default:"there"}}, noticed {{top_finding_1}} on {{domain}} ({{health_score}}/100). Full notes: {{lead_magnet_url}}',
-      }),
+    // 4. Unified 2-Step Outreach sequence + Step 1 outreach email
+    const seq = await ensureTwoStepSystemSequence(ports, operatorId, connId);
+    const step1Email = await ports.outreach.createOutreachEmail({
+      campaignId: seq.campaignId,
+      stepId: seq.step1Id,
+      leadId,
+      contactId: (await ports.leads.listContacts(leadId))[0]!.id,
+      auditId: audit.id,
+      oauthConnectionId: connId,
+      stepOrder: 1,
+      status: "sent",
+      renderedSubject: "Quick note on smileclinic.co.za",
+      renderedText: "Hi there, attached is your 2-page brief.",
+      trackingToken: "tok-seq12-1",
     });
-    expect(tplRes.status).toBe(201);
-    const { template } = (await tplRes.json()) as { template: { id: string } };
-
-    const campRes = await app.request("/api/campaigns", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        name: "Cape Town Dental",
-        oauthConnectionId: connId,
-        dailyLimit: 20,
-        trackOpens: true,
-        steps: [
-          { stepOrder: 1, delayDays: 0, templateId: template.id, replyInSameThread: false },
-          { stepOrder: 2, delayDays: 3, templateId: template.id, replyInSameThread: true },
-        ],
-      }),
-    });
-    expect(campRes.status).toBe(201);
-    const { campaign } = (await campRes.json()) as { campaign: { id: string } };
-
-    // 5. Enroll lead in campaign
-    const enrollRes = await app.request(`/api/leads/${leadId}/enroll`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ campaignId: campaign.id }),
-    });
-    expect(enrollRes.status).toBe(201);
-    const enrollJson = (await enrollRes.json()) as { emails: Array<{ id: string; stepOrder: number }> };
-    expect(enrollJson.emails).toHaveLength(2);
 
     // Mark step 1 sent & human-likely opened + microsite click + positive reply
-    const step1Id = enrollJson.emails[0]!.id;
+    const step1Id = step1Email.id;
     await ports.outreach.updateOutreachEmail(step1Id, {
       status: "sent",
       sentAt: new Date().toISOString(),
@@ -203,7 +179,7 @@ describe("Seq12 — Connected Outreach REST API Surface & 11-Metric Solo-Agency 
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         leadId,
-        attributedCampaignId: campaign.id,
+        attributedCampaignId: seq.campaignId,
         stage: "meeting_booked",
         title: "Smile Clinic Retainer",
         mrrValueCents: 850000,
@@ -238,14 +214,26 @@ describe("Seq12 — Connected Outreach REST API Surface & 11-Metric Solo-Agency 
     expect(micrositeMetric?.reliability).toBe("high_first_party");
   });
 
-  it("rejects templates with unknown variables at creation time (400)", async () => {
-    const res = await app.request("/api/templates", {
+  it("rejects gmail-draft with unknown template variables (400)", async () => {
+    const lead = await ports.leads.upsertByDomain(operatorId, {
+      registrableDomain: "badtpl.co.za",
+      normalizedUrl: "https://badtpl.co.za",
+      sourceType: "manual",
+    });
+    await ports.leads.addContact({
+      leadId: lead.id,
+      email: "owner@badtpl.co.za",
+      emailType: "named_personal",
+      verificationStatus: "syntax_mx_ok",
+      isPrimary: true,
+    });
+    const res = await app.request(`/api/sheet/${lead.id}/gmail-draft`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        name: "Bad Template",
-        subjectTemplate: "Hi {{unknown_magic_var}}",
-        bodyTextTemplate: "Body",
+        mode: "email1_brief",
+        subject: "Hi {{unknown_magic_var}}",
+        bodyText: "Body",
       }),
     });
     expect(res.status).toBe(400);

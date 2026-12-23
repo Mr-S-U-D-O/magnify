@@ -26,7 +26,7 @@ import { parseEvidenceSummary } from "../outreach/crm-outreach-state.js";
 import { ClientFixCardSchema } from "../synthesis/types.js";
 import { parseLeadsCsv } from "../utils/csv.js";
 import { redactSecrets } from "../utils/http.js";
-import { UnsafeUrlError } from "../utils/url.js";
+import { UnsafeUrlError, normalizeTargetUrl } from "../utils/url.js";
 import { loadMonthlyUsage, recordApiUsage, resetMonthlyUsage, USAGE_CAPS } from "../utils/usage-tracker.js";
 import type { StoragePorts } from "../core/ports/repositories.js";
 import type { FullAuditReport } from "../orchestrator/full-audit.js";
@@ -349,6 +349,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         getClientSecret: getClientSecret,
         getEncryptionKey: getEncKey,
         getOperatorEmail: getOpEmail,
+        getSessionSecret: getTokenSecret,
       }),
     );
   }
@@ -418,7 +419,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
     return c.json({
       brand: "Magnify",
-      appVersion: "3.1.0",
+      appVersion: "4.0.0",
       apis: {
         googlePageSpeed: { configured: hasKey("GOOGLE_PAGESPEED_API_KEY"), label: "Google PageSpeed & CrUX" },
         openPageRank: { configured: hasKey("OPEN_PAGERANK_API_KEY"), label: "Keywords Everywhere Open Page Rank v1" },
@@ -489,12 +490,32 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   // Start Batch Audit Queue
   app.post("/api/audits/batch", zValidator("json", BatchAuditSchema), (c) => {
     const { leads } = c.req.valid("json");
-    const { batchId, jobs } = enqueueBatchJobs(leads, {
+    const seen = new Set<string>();
+    const uniqueLeads: typeof leads = [];
+    let skippedDuplicates = 0;
+    for (const item of leads) {
+      let domainKey = item.url.trim().toLowerCase();
+      try {
+        domainKey = normalizeTargetUrl(item.url).registrableDomain;
+      } catch {
+        // Let enqueueBatchJobs validate invalid URLs if any
+      }
+      if (seen.has(domainKey)) {
+        skippedDuplicates += 1;
+        continue;
+      }
+      seen.add(domainKey);
+      uniqueLeads.push(item);
+    }
+    const { batchId, jobs } = enqueueBatchJobs(uniqueLeads, {
       outputDir: options.outputDir,
       queueStatePath: options.queueStatePath,
       onJobCompleted,
     });
-    return c.json({ batchId, jobIds: jobs.map((j) => j.jobId), jobs }, 202);
+    return c.json(
+      { batchId, skippedDuplicates, jobIds: jobs.map((j) => j.jobId), jobs },
+      202,
+    );
   });
 
   // Crash-Safe Batch Queue State, Resume & Clear
@@ -561,12 +582,24 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     });
   });
 
-  // Delete Saved Audit (JSON, HTML, PDF)
+  // Delete Saved Audit (JSON, HTML, PDF + SQLite lead if present)
   app.delete("/api/audits/:id", async (c) => {
     const id = c.req.param("id");
     const res = await deleteSavedAudit(id, options.outputDir);
     if (!res.deleted) {
       return c.json({ error: `Audit "${id}" not found` }, 404);
+    }
+    if (options.ports) {
+      const op = await options.ports.operators.ensureDefaultOperator(
+        options.operatorEmail ?? process.env["OPERATOR_EMAIL"] ?? "operator@magnify.local",
+      );
+      const { id: safeId } = resolveAuditPaths(id, options.outputDir);
+      const lead =
+        (await options.ports.leads.getByDomain(op.id, safeId)) ??
+        (await options.ports.leads.getByDomain(op.id, id));
+      if (lead) {
+        await options.ports.leads.delete(lead.id);
+      }
     }
     return c.json(res);
   });
@@ -589,7 +622,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         noCache: body.noCache ?? true,
         noAi: body.noAi ?? false,
       },
-      { outputDir: options.outputDir },
+      { outputDir: options.outputDir, onJobCompleted },
     );
     return c.json({ jobId: job.jobId, job }, 202);
   });
@@ -990,6 +1023,11 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         keepBrowserOpen: true,
       });
     await saveAuditReport(id, updatedReport, options.outputDir);
+    if (onJobCompleted) {
+      await onJobCompleted(updatedReport, {
+        url: updatedReport.stage1.target.normalizedUrl,
+      });
+    }
     return c.json({
       ok: true,
       pdfArtifacts,

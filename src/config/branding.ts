@@ -140,7 +140,8 @@ export async function saveBrandingConfig(
   const current = await loadBrandingConfig(customPath);
   const merged: AgencyBrandingConfig = {
     agencyName: input.agencyName?.trim() || current.agencyName,
-    agencyTagline: input.agencyTagline?.trim() || current.agencyTagline,
+    agencyTagline:
+      input.agencyTagline !== undefined ? input.agencyTagline.trim() : current.agencyTagline,
     agencyWebsite: input.agencyWebsite?.trim() ?? current.agencyWebsite,
     agencyEmail: input.agencyEmail?.trim() ?? current.agencyEmail,
     agencyPhone: input.agencyPhone?.trim() ?? current.agencyPhone,

@@ -118,7 +118,7 @@ export const DASHBOARD_CSS = `
     padding: 0 20px;
     display: flex;
     align-items: center;
-    gap: 11px;
+    gap: 12px;
     border-bottom: 1px solid var(--border-hairline);
   }
   .brand-mark {
@@ -135,7 +135,7 @@ export const DASHBOARD_CSS = `
   .brand-word {
     font-size: 17px;
     font-weight: 600;
-    letter-spacing: -0.02em;
+    letter-spacing: 0;
     color: var(--navy-deep);
   }
 
@@ -145,7 +145,7 @@ export const DASHBOARD_CSS = `
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 9px 14px;
+    padding: 8px 12px;
     border-radius: 10px;
     color: var(--text-secondary);
     text-decoration: none;
@@ -245,7 +245,7 @@ export const DASHBOARD_CSS = `
     background: var(--navy-main);
     color: #FFFFFF;
     border-radius: 999px;
-    padding: 5px 12px;
+    padding: 4px 12px;
     font-size: 12px;
     font-weight: 500;
   }
@@ -272,7 +272,7 @@ export const DASHBOARD_CSS = `
   .page-title {
     font-size: 26px;
     font-weight: 500;
-    letter-spacing: -0.015em;
+    letter-spacing: 0;
     color: var(--navy-deep);
     line-height: 1.2;
     text-wrap: balance;
@@ -572,16 +572,19 @@ export const DASHBOARD_CSS = `
     border-radius: 12px;
     padding: 24px 16px;
     display: flex;
-    justify-content: center;
+    justify-content: flex-start;
     overflow-x: auto;
   }
   .proof-iframe {
     width: 210mm;
-    height: 605mm;
+    min-height: 605mm;
+    height: 2400mm;
+    margin: 0 auto;
     border: none;
     background: #FFFFFF;
     box-shadow: 0 4px 16px rgba(3, 25, 42, 0.10);
     transform-origin: top center;
+    flex: none;
   }
   .microsite-frame-wrap {
     background: var(--bg-subtle);
@@ -944,7 +947,7 @@ export const DASHBOARD_CSS = `
   .sheet-drawer[hidden] { display: none !important; }
   .gsheet-wrap {
     border: 1px solid var(--border-strong); border-radius: 0 0 12px 12px; background: var(--bg-surface);
-    overflow: auto; max-height: calc(100vh - 196px);
+    overflow: auto; max-height: calc(100dvh - 196px);
   }
   .gsheet { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .gsheet.is-compact .col-ai { display: none; }
@@ -969,7 +972,7 @@ export const DASHBOARD_CSS = `
     padding: 4px 6px; font-size: 12.5px; border-radius: 4px; color: inherit;
   }
   .gsheet-cell-input:hover { border-color: var(--border-strong); background: var(--bg-surface); }
-  .gsheet-cell-input:focus { outline: none; border-color: var(--navy-main); background: var(--bg-surface); }
+  .gsheet-cell-input:focus { outline: 2px solid #FE8C08; outline-offset: -2px; border-color: var(--navy-main); background: var(--bg-surface); }
   .gsheet-select {
     border: 1px solid var(--border-strong); background: var(--bg-surface); border-radius: 6px;
     padding: 3px 6px; font-size: 12px; color: var(--text-primary); cursor: pointer;
@@ -1030,9 +1033,45 @@ export const DASHBOARD_CSS = `
     opacity: 0.85;
   }
 
+  .session-banner {
+    background: var(--fail-bg);
+    color: var(--fail-fg);
+    border-bottom: 1px solid var(--fail-border);
+    padding: 8px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .session-banner[hidden] { display: none !important; }
+  .toast-action {
+    margin-left: 12px;
+    color: var(--orange-main);
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .pagination-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border: 1px solid var(--border-strong);
+    border-top: none;
+    border-radius: 0 0 12px 12px;
+    background: var(--bg-subtle);
+    font-size: 12.5px;
+    flex-wrap: wrap;
+  }
+
   @media (max-width: 960px) {
+    .sidebar { display: none; position: fixed; inset: 0 auto 0 0; z-index: 90; box-shadow: var(--shadow-lg); }
+    body.sidebar-open .sidebar { display: flex; }
     .form-row-2, .form-row-3 { grid-template-columns: 1fr; }
-    .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    .grid-2, .grid-3, .audit-grid-2col { grid-template-columns: 1fr !important; }
     .kanban-board { grid-template-columns: 1fr; }
     .intake-opt-grid { grid-template-columns: 1fr 1fr; }
     .intake-row-primary { flex-direction: column; }

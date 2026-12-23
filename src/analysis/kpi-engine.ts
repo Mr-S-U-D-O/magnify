@@ -164,9 +164,17 @@ export async function computeSoloAgencyKpis(
   const windowDeals = deals.filter(
     (d) => (!query.campaignId || d.attributedCampaignId === query.campaignId) && inWindow(d.createdAt),
   );
-  const meetingsBooked = windowDeals.filter(
-    (d) => d.stage === "meeting_booked" || d.stage === "proposal_sent" || d.stage === "client_won",
-  ).length;
+  const dealBookedLeadIds = new Set(
+    windowDeals
+      .filter((d) => d.stage === "meeting_booked" || d.stage === "proposal_sent" || d.stage === "client_won")
+      .map((d) => d.leadId),
+  );
+  const tallySubmittedLeadIds = new Set(
+    windowLeads
+      .filter((l) => l.lifecycleState === "tally_submitted" && !dealBookedLeadIds.has(l.id))
+      .map((l) => l.id),
+  );
+  const meetingsBooked = dealBookedLeadIds.size + tallySubmittedLeadIds.size;
   const wonDeals = windowDeals.filter((d) => d.stage === "client_won");
   const bookedMrrCents = wonDeals.reduce((sum, d) => sum + (d.mrrValueCents || 0), 0);
   const oneTimeValueCents = wonDeals.reduce((sum, d) => sum + (d.oneTimeValueCents || 0), 0);

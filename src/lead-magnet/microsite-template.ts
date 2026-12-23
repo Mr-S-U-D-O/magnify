@@ -158,6 +158,8 @@ export interface MicrositeRenderInput {
   topThreeFixes: MicrositeFixItem[];
   fixPack: QuickWinFixPack;
   agencyName: string;
+  agencyLogoDataUri?: string | null;
+  isPreview?: boolean;
   accentColor?: string;
   primaryDark?: string;
   tallyFormUrl?: string | null;
@@ -219,21 +221,66 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
           ? "Partial data"
           : "Verified audit";
 
-  const currency = ZAR_CURRENCY;
+function safeNum(val: unknown, fallback = 0): number {
+  const n = typeof val === "number" ? val : Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function resolveCurrency(country?: string | null): {
+  code: string;
+  symbol: string;
+  defaultAvgVal: number;
+  minVal: number;
+  maxVal: number;
+  stepVal: number;
+} {
+  const c = (country ?? "za").trim().toLowerCase();
+  if (c === "us" || c === "usa") {
+    return { code: "USD", symbol: "$", defaultAvgVal: 350, minVal: 100, maxVal: 5000, stepVal: 50 };
+  }
+  if (c === "gb" || c === "uk") {
+    return { code: "GBP", symbol: "£", defaultAvgVal: 300, minVal: 100, maxVal: 4000, stepVal: 50 };
+  }
+  if (c === "eu" || c === "de" || c === "fr" || c === "nl" || c === "es" || c === "it") {
+    return { code: "EUR", symbol: "€", defaultAvgVal: 300, minVal: 100, maxVal: 4000, stepVal: 50 };
+  }
+  return ZAR_CURRENCY;
+}
+
+function sanitizeQualifyUrl(rawUrl: string | null | undefined, fallbackUrl: string): string {
+  const candidate = rawUrl?.trim();
+  if (!candidate) return fallbackUrl;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:") return fallbackUrl;
+    const host = parsed.hostname.toLowerCase();
+    const allowed =
+      host === "tally.so" ||
+      host.endsWith(".tally.so") ||
+      host === "calendly.com" ||
+      host.endsWith(".calendly.com");
+    return allowed ? parsed.toString() : fallbackUrl;
+  } catch {
+    return fallbackUrl;
+  }
+}
+
+  const currency = resolveCurrency(input.country);
   const initialUpside = Math.round(1500 * 0.01 * currency.defaultAvgVal);
   const db = input.dossierBreakdown ?? null;
 
-  const tallyBase = input.tallyFormUrl?.trim() || DEFAULT_TALLY_QUALIFY_URL;
-  const _calendlyFallback = input.bookingLink?.trim() || DEFAULT_CALENDLY_URL;
-  void _calendlyFallback;
+  const tallyBase = sanitizeQualifyUrl(
+    input.tallyFormUrl?.trim() || input.bookingLink?.trim(),
+    DEFAULT_TALLY_QUALIFY_URL,
+  );
   const tallyParams = new URLSearchParams({
     domain: input.domain,
     company: input.companyName,
-    score: String(input.healthScore),
+    score: String(safeNum(input.healthScore)),
     slug: input.slug,
   });
   const tallySrc = `${tallyBase}${tallyBase.includes("?") ? "&" : "?"}${tallyParams.toString()}`;
-  const donutSvg = renderScoreDonutSvg(input.healthScore, confidenceLabel, accent);
+  const donutSvg = renderScoreDonutSvg(safeNum(input.healthScore), confidenceLabel, accent);
 
   /* Section 1: Executive Summary, 3 Key Findings & 6-Pillar Breakdown */
   const validPillars = (input.pillarBreakdown ?? []).filter(
@@ -351,7 +398,7 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
                         ? "tone-warning"
                         : "tone-positive";
                   return `<div class="annotation-item">
-                    <span class="pin ${tone}">${a.pinNumber}</span>
+                    <span class="pin ${tone}">${escHtml(String(safeNum(a.pinNumber)))}</span>
                     <div>
                       <strong>${escHtml(a.label)}</strong>${a.detail ? `<span class="muted"> — ${escHtml(a.detail)}</span>` : ""}
                     </div>
@@ -373,7 +420,7 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
                 )
                 .join("")}
             </div>
-            <div class="meta-strip"><span><strong>Automated WCAG 2.1 AA accessibility:</strong> ${db?.accessibilityViolations ?? 0} violation(s) detected</span></div>`
+            <div class="meta-strip"><span><strong>Automated WCAG 2.1 AA accessibility:</strong> ${escHtml(String(safeNum(db?.accessibilityViolations, 0)))} violation(s) detected</span></div>`
           : ""
       }
     </div>`
@@ -431,8 +478,8 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
     <div class="card">
       ${db?.speedNarrative ? `<p class="muted" style="margin-bottom:14px">${escHtml(db.speedNarrative)}</p>` : ""}
       <div class="stat-row">
-        <div class="stat-box"><span class="stat-lbl">Mobile PageSpeed</span><strong>${db?.mobilePerformance != null ? `${db.mobilePerformance}/100` : "N/A"}</strong></div>
-        <div class="stat-box"><span class="stat-lbl">Desktop PageSpeed</span><strong>${db?.desktopPerformance != null ? `${db.desktopPerformance}/100` : "N/A"}</strong></div>
+        <div class="stat-box"><span class="stat-lbl">Mobile PageSpeed</span><strong>${db?.mobilePerformance != null ? `${escHtml(String(safeNum(db.mobilePerformance)))}/100` : "N/A"}</strong></div>
+        <div class="stat-box"><span class="stat-lbl">Desktop PageSpeed</span><strong>${db?.desktopPerformance != null ? `${escHtml(String(safeNum(db.desktopPerformance)))}/100` : "N/A"}</strong></div>
         <div class="stat-box"><span class="stat-lbl">Mobile LCP</span><strong>${escHtml(db?.mobileLcpDisplay ?? "N/A")}</strong></div>
         ${db?.cruxTrend ? `<div class="stat-box"><span class="stat-lbl">6-month field trend</span><strong>${escHtml(db.cruxTrend)}</strong></div>` : ""}
       </div>
@@ -458,7 +505,7 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
                         <th scope="row">${escHtml(c.title)}</th>
                         <td class="mono">${escHtml(c.topAsset)}</td>
                         <td>${c.savingsSec ? `${escHtml(c.savingsSec)}s` : "—"}</td>
-                        <td>${c.wastedKb ? `${c.wastedKb} KB` : "—"}</td>
+                        <td>${c.wastedKb ? `${escHtml(String(safeNum(c.wastedKb)))} KB` : "—"}</td>
                       </tr>`,
                     )
                     .join("")}
@@ -486,11 +533,11 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
       <div class="stat-row">
         <div class="stat-box">
           <span class="stat-lbl">Google Business Profile</span>
-          <strong>${db?.gbp?.found ? `${db.gbp.rating ?? "N/A"}★ (${db.gbp.reviewCount ?? 0} reviews)` : "Not surfaced"}</strong>
+          <strong>${db?.gbp?.found ? `${db.gbp.rating != null ? `${escHtml(String(safeNum(db.gbp.rating)))}/5 rating` : "N/A"} (${escHtml(String(safeNum(db.gbp.reviewCount, 0)))} reviews)` : "Not surfaced"}</strong>
         </div>
         <div class="stat-box">
           <span class="stat-lbl">Archive history</span>
-          <strong>${db?.wayback?.firstArchivedYear ? `Since ${db.wayback.firstArchivedYear} (${db.wayback.capturesLast12Months} in 12m)` : "Recent"}</strong>
+          <strong>${db?.wayback?.firstArchivedYear ? `Since ${escHtml(String(safeNum(db.wayback.firstArchivedYear)))} (${escHtml(String(safeNum(db.wayback.capturesLast12Months, 0)))} in 12m)` : "Recent"}</strong>
         </div>
         <div class="stat-box">
           <span class="stat-lbl">Paid ad pixels</span>
@@ -571,7 +618,7 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
                 const isYou = r.role === "prospect";
                 return `<tr class="${isYou ? "row-highlight" : ""}">
                   <th scope="row">${escHtml(r.domain)}${isYou ? " (You)" : ""}</th>
-                  <td>${r.googleRank !== null && r.googleRank !== undefined ? `#${r.googleRank}` : "Unranked"}</td>
+                  <td>${r.googleRank !== null && r.googleRank !== undefined ? `#${escHtml(String(safeNum(r.googleRank)))}` : "Unranked"}</td>
                   <td>${escHtml(r.mobilePerformance?.display ?? "N/A")}</td>
                   <td>${escHtml(r.mobileLcp?.display ?? "N/A")}</td>
                   <td>${escHtml(r.openPageRank?.display ?? "N/A")}</td>
@@ -604,8 +651,8 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
           : ""
       }
       ${
-        db?.crawlSummary && db.crawlSummary.pages.length > 0
-          ? `<div class="sub-title" style="margin-bottom:8px">Multi-page site crawl (${db.crawlSummary.pagesAudited} pages · ${db.crawlSummary.brokenPagesCount} broken · ${db.crawlSummary.thinPagesCount} thin · ${db.crawlSummary.missingAltsCount} missing alts)</div>
+        db?.crawlSummary && db.crawlSummary.pagesAudited > 0 && db.crawlSummary.pages.length > 0
+          ? `<div class="sub-title" style="margin-bottom:8px">Multi-page site crawl (${escHtml(String(safeNum(db.crawlSummary.pagesAudited)))} pages · ${escHtml(String(safeNum(db.crawlSummary.brokenPagesCount)))} broken · ${escHtml(String(safeNum(db.crawlSummary.thinPagesCount)))} thin · ${escHtml(String(safeNum(db.crawlSummary.missingAltsCount)))} missing alts)</div>
             <div class="table-wrapper">
               <table>
                 <thead><tr><th scope="col">Page path</th><th scope="col">HTTP</th><th scope="col">Words</th><th scope="col">H1s</th><th scope="col">Missing alts</th><th scope="col">Social card</th></tr></thead>
@@ -614,10 +661,10 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
                     .map(
                       (p) => `<tr>
                         <th scope="row" class="mono">${escHtml(p.path)}</th>
-                        <td><span class="pill ${p.statusCode >= 400 ? "pill-warn" : "pill-ok"}">${p.statusCode}</span></td>
-                        <td>${p.wordCount}</td>
-                        <td>${p.h1Count}</td>
-                        <td>${p.imgsMissingAlt}</td>
+                        <td><span class="pill ${safeNum(p.statusCode) >= 400 ? "pill-warn" : "pill-ok"}">${escHtml(String(safeNum(p.statusCode)))}</span></td>
+                        <td>${escHtml(String(safeNum(p.wordCount)))}</td>
+                        <td>${escHtml(String(safeNum(p.h1Count)))}</td>
+                        <td>${escHtml(String(safeNum(p.imgsMissingAlt)))}</td>
                         <td>${p.shareCardReady ? "Ready" : "Incomplete"}</td>
                       </tr>`,
                     )
@@ -625,7 +672,9 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
                 </tbody>
               </table>
             </div>`
-          : ""
+          : db?.crawlSummary !== undefined
+            ? `<div class="sub-title" style="margin-bottom:8px">Multi-page site crawl: Unavailable</div>`
+            : ""
       }
     </div>`
     : "";
@@ -818,11 +867,11 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
     }
   </style>
 </head>
-<body data-slug="${escHtml(input.slug)}" data-currency-symbol="${escHtml(currency.symbol)}">
+<body data-slug="${escHtml(input.slug)}" data-currency-symbol="${escHtml(currency.symbol)}" data-preview="${input.isPreview ? "1" : "0"}">
   <div class="wrap">
     <div class="topbar">
       <span>Full 8-page growth breakdown prepared for <strong>${escHtml(input.companyName)}</strong> (${escHtml(input.domain)})</span>
-      <span>${escHtml(input.agencyName)}</span>
+      <span style="display:inline-flex;align-items:center;gap:8px">${input.agencyLogoDataUri ? `<img src="${escHtml(input.agencyLogoDataUri)}" alt="${escHtml(input.agencyName)}" style="height:20px;max-width:96px;object-fit:contain" />` : ""}${escHtml(input.agencyName)}</span>
     </div>
 
     <section class="hero">
@@ -929,7 +978,9 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
       var bodyEl = document.body;
       var slug = bodyEl.getAttribute("data-slug") || "";
       var currencySymbol = bodyEl.getAttribute("data-currency-symbol") || "R";
+      var isPreview = bodyEl.getAttribute("data-preview") === "1";
       function sendEv(type, detail) {
+        if (isPreview) return;
         try {
           fetch("/r/" + encodeURIComponent(slug) + "/event", {
             method: "POST",
@@ -940,6 +991,16 @@ export function renderAuditMicrositeHtml(input: MicrositeRenderInput): string {
         } catch (e) {}
       }
       sendEv("microsite_view");
+      window.addEventListener("message", function (ev) {
+        if (isPreview) return;
+        if (ev.origin !== "https://tally.so") return;
+        try {
+          var payload = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
+          if (payload && (payload.event === "Tally.FormSubmitted" || payload.type === "Tally.FormSubmitted")) {
+            sendEv("tally_submitted", payload.payload && payload.payload.submissionId ? String(payload.payload.submissionId) : undefined);
+          }
+        } catch (e) {}
+      });
 
       var scrolled75 = false;
       window.addEventListener("scroll", function () {

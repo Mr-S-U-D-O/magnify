@@ -7,50 +7,35 @@ const SLOP_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bcutting-edge\b/gi, "modern"],
   [/\bnext-level\b/gi, "stronger"],
   [/\bgame-changing\b/gi, "high-impact"],
-  [/\bunlock\b/gi, "capture"],
-  [/\belevate\b/gi, "improve"],
-  [/\bsupercharge\b/gi, "speed up"],
-  [/\brevolutionize\b/gi, "modernize"],
+  [/\bunlock(?:s|ed|ing)?\b/gi, "capture"],
+  [/\belevat(?:e|es|ed|ing)\b/gi, "improve"],
+  [/\bsupercharg(?:e|es|ed|ing)\b/gi, "speed up"],
+  [/\brevolutioniz(?:e|es|ed|ing)\b/gi, "modernize"],
   [/\btransformative\b/gi, "meaningful"],
   [/\bholistic\b/gi, "complete"],
   [/\brobust\b/gi, "reliable"],
   [/\bcomprehensive\b/gi, "complete"],
-  [/\bleverage\b/gi, "use"],
+  [/\bleverag(?:e|es|ed|ing)\b/gi, "use"],
   [/\bseamless\b/gi, "smooth"],
-  [/\bbolster\b/gi, "strengthen"],
+  [/\bbolster(?:s|ed|ing)?\b/gi, "strengthen"],
   [/\bsynergy\b/gi, "alignment"],
   [/\bmagic\b/gi, "practical"],
-  [/\bdelve\b/gi, "look"],
+  [/\bdelv(?:e|es|ed|ing)\b/gi, "look"],
   [/\btapestry\b/gi, "mix"],
   [/\bbeacon\b/gi, "signal"],
 ];
 
-const BANNED_SLOP_WORDS: RegExp[] = [
-  /\belevate\b/i,
-  /\bunlock\b/i,
-  /\bsupercharge\b/i,
-  /\bseamless\b/i,
-  /\bleverage\b/i,
-  /\brobust\b/i,
-  /\bcomprehensive\b/i,
-  /\bbolster\b/i,
-  /\btransformative\b/i,
-  /\bgame-changing\b/i,
-  /\brevolutionize\b/i,
-  /\bmagic\b/i,
-  /\bdigital presence\b/i,
-  /\bimmediate attention\b/i,
-  /\bdeep dive\b/i,
-  /\bholistic\b/i,
-  /\bactionable insights\b/i,
-  /\bAI-powered\b/i,
-  /\bcutting-edge\b/i,
-  /\bnext-level\b/i,
-  /\bsynergy\b/i,
-  /\bdelve\b/i,
-  /\btapestry\b/i,
-  /\bbeacon\b/i,
-];
+const PROPER_NOUN_GUARD_WORDS = new Set(["magic", "beacon"]);
+
+function isCapitalizedProperNoun(text: string, offset: number, match: string): boolean {
+  if (!PROPER_NOUN_GUARD_WORDS.has(match.toLowerCase())) return false;
+  if (!/^[A-Z]/.test(match)) return false;
+  const before = text.slice(0, offset).trimEnd();
+  const after = text.slice(offset + match.length).trimStart();
+  const prevCapitalized = /\b[A-Z][a-zA-Z0-9'-]*$/.test(before);
+  const nextCapitalized = /^[A-Z][a-zA-Z0-9'-]*/.test(after);
+  return prevCapitalized || nextCapitalized;
+}
 
 export function lintAndCleanClientCopy(
   text: string,
@@ -59,15 +44,15 @@ export function lintAndCleanClientCopy(
   let cleaned = text.replace(/\s+/g, " ").trim();
   const slopHits: string[] = [];
 
-  for (const re of BANNED_SLOP_WORDS) {
-    const m = cleaned.match(re);
-    if (m) slopHits.push(m[0]);
-  }
-
   for (const [re, replacement] of SLOP_REPLACEMENTS) {
-    if (re.test(cleaned)) {
-      cleaned = cleaned.replace(re, replacement);
-    }
+    const globalRe = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+    cleaned = cleaned.replace(globalRe, (match, offset: number, full: string) => {
+      if (isCapitalizedProperNoun(full, offset, match)) {
+        return match;
+      }
+      slopHits.push(match);
+      return replacement;
+    });
   }
 
   if (options.allowTrailingPeriod) {

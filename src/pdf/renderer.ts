@@ -111,6 +111,13 @@ async function renderHtmlOnPage(
     }
   }
 
+  if (pass.warnings.length > 0) {
+    console.warn(
+      `[pdf-renderer] Overflow/page-count warning for ${path.basename(params.pdfPath)}:`,
+      pass.warnings.join("; "),
+    );
+  }
+
   await writeFileAtomic(params.htmlPath, finalHtml);
   await fs.writeFile(params.pdfPath, pass.pdfBuffer);
 
@@ -158,8 +165,8 @@ export interface DualPdfInput {
 }
 
 /**
- * Renders both the 2-page Executive Brief and 8-page Full Dossier inside a single
- * isolated Playwright BrowserContext to avoid redundant context spin-up overhead.
+ * Renders both the 2-page Executive Brief and 8-page Full Dossier concurrently
+ * across two Playwright pages inside a single isolated BrowserContext.
  */
 export async function renderDualAuditPdfs(
   input: DualPdfInput & {
@@ -170,33 +177,45 @@ export async function renderDualAuditPdfs(
   if (!input.brief && !input.dossier) return {};
 
   return withIsolatedBrowserContext(async (context) => {
-    const page = await context.newPage();
-    await page.route("**/*", (route) => {
-      const reqUrl = route.request().url();
-      if (reqUrl === "about:blank" || reqUrl.startsWith("data:")) {
-        return route.continue();
-      }
-      return route.abort();
-    });
+    const setupPage = async () => {
+      const p = await context.newPage();
+      await p.route("**/*", (route) => {
+        const reqUrl = route.request().url();
+        if (reqUrl === "about:blank" || reqUrl.startsWith("data:")) {
+          return route.continue();
+        }
+        return route.abort();
+      });
+      return p;
+    };
 
-    const out: { brief?: PdfRenderResult; dossier?: PdfRenderResult } = {};
-    if (input.brief) {
-      out.brief = await renderHtmlOnPage(page, {
-        html: renderExecutiveBriefHtml(input),
-        pdfPath: input.brief.pdfPath,
-        htmlPath: input.brief.htmlPath,
-        expectedPages: 2,
-      });
-    }
-    if (input.dossier) {
-      out.dossier = await renderHtmlOnPage(page, {
-        html: renderFullDossierHtml(input),
-        pdfPath: input.dossier.pdfPath,
-        htmlPath: input.dossier.htmlPath,
-        expectedPages: 8,
-      });
-    }
-    return out;
+    const [briefRes, dossierRes] = await Promise.all([
+      input.brief
+        ? setupPage().then((p) =>
+            renderHtmlOnPage(p, {
+              html: renderExecutiveBriefHtml(input),
+              pdfPath: input.brief!.pdfPath,
+              htmlPath: input.brief!.htmlPath,
+              expectedPages: 2,
+            }).finally(() => p.close().catch(() => {})),
+          )
+        : Promise.resolve(undefined),
+      input.dossier
+        ? setupPage().then((p) =>
+            renderHtmlOnPage(p, {
+              html: renderFullDossierHtml(input),
+              pdfPath: input.dossier!.pdfPath,
+              htmlPath: input.dossier!.htmlPath,
+              expectedPages: 8,
+            }).finally(() => p.close().catch(() => {})),
+          )
+        : Promise.resolve(undefined),
+    ]);
+
+    return {
+      ...(briefRes ? { brief: briefRes } : {}),
+      ...(dossierRes ? { dossier: dossierRes } : {}),
+    };
   });
 }
 

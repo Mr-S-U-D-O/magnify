@@ -77,7 +77,7 @@ export function buildDeterministicNarrative(
   }
 
   // Fix 2: Mobile Speed Culprit (if PSI available and < 90 or has culprits)
-  if (speed && speed.topCulprits.length > 0) {
+  if (speed && Array.isArray(speed.topCulprits) && speed.topCulprits.length > 0) {
     const c = speed.topCulprits[0]!;
     const savingsParts = [
       c.savingsFormatted ? `~${c.savingsFormatted}` : null,
@@ -308,7 +308,7 @@ export function buildDeterministicDualNarrative(
     v3?.brandProfile?.primaryOfferingSummary ||
     `${clientName} (${bundle.prospectDomain}) competes for "${bundle.targetQuery}" in ${bundle.country.toUpperCase()}.`;
 
-  const coverHeadline = `${clientName} — ${archetype?.label ?? `${score}/100 search & website findings`}`;
+  const coverHeadline = `${clientName} (${bundle.prospectDomain}): ${score}/100 & ${serp.missingMoneyPages.length > 0 ? `${serp.missingMoneyPages.length} missing pages` : archetype?.label ?? "key conversion gaps"}`;
 
   const rankPhrase =
     serp.googleRank !== null
@@ -345,7 +345,7 @@ export function buildDeterministicDualNarrative(
       ? `Your mobile site scores ${speed.mobilePerformance}/100 with a ${speed.mobileLcpDisplay ?? "N/A"} main-content load time (Google's fast benchmark is 2.5s).${comp1 ? ` Top rival ${comp1.domain} loads in ${comp1.mobileLcp.display}.` : ""}`
       : `Live mobile speed telemetry was unavailable for this run; speed bottlenecks should be checked directly in PageSpeed Insights.`;
 
-  const onlineActivityNarrative = `${brandRep?.prospectGbp.found ? `Your Google Business Profile shows ${brandRep.prospectGbp.rating ?? "N/A"}★ across ${brandRep.prospectGbp.reviewCount ?? 0} reviews.` : "No Google Business Profile panel appeared on your brand search."} ${social ? `${social.activeChannelsCount} social channel(s) were detected.` : ""} ${wb ? `Archive history spans back to ${wb.firstArchivedYear ?? "recent months"}.` : ""}`.trim();
+  const onlineActivityNarrative = `${brandRep?.prospectGbp.found ? `Your Google Business Profile shows ${brandRep.prospectGbp.rating ?? "N/A"}/5 rating across ${brandRep.prospectGbp.reviewCount ?? 0} reviews.` : "No Google Business Profile panel appeared on your brand search."} ${social ? `${social.activeChannelsCount} social channel(s) were detected.` : ""} ${wb ? `Archive history spans back to ${wb.firstArchivedYear ?? "recent months"}.` : ""}`.trim();
 
   const competitorShowdownNarrative = comp1
     ? `Side-by-side against ${comp1.domain} (Google ${comp1RankStr}): your site ${serp.googleRank ? `ranks #${serp.googleRank}` : "is unranked in the Top 20"} for "${bundle.targetQuery}".`

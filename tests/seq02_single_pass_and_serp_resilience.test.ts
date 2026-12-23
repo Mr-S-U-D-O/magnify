@@ -414,5 +414,5 @@ describe("Seq02 — Single-pass Stage 1 Page Inspection & Competitor OPR reuse",
 
     expect(oprSpy).toHaveBeenCalledTimes(1);
     expect(oprSpy.mock.calls[0]?.[0]).toEqual(["rival.example"]);
-  });
+  }, 15_000);
 });

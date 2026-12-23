@@ -13,6 +13,10 @@ on:
         default: "full_deep_audit"
         type: string
 
+concurrency:
+  group: magnify-audit-${{ inputs.job_id }}
+  cancel-in-progress: false
+
 jobs:
   run-audit:
     runs-on: ubuntu-latest
@@ -50,8 +54,16 @@ jobs:
           MAGNIFY_CONTROL_PLANE_URL: ${{ secrets.MAGNIFY_CONTROL_PLANE_URL }}
           RUNNER_CALLBACK_SECRET: ${{ secrets.RUNNER_CALLBACK_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GOOGLE_PAGESPEED_API_KEY: ${{ secrets.GOOGLE_PAGESPEED_API_KEY }}
+          OPEN_PAGERANK_API_KEY: ${{ secrets.OPEN_PAGERANK_API_KEY }}
           BRIGHTDATA_API_KEY: ${{ secrets.BRIGHTDATA_API_KEY }}
           BRIGHTDATA_SERP_ZONE: ${{ secrets.BRIGHTDATA_SERP_ZONE }}
           SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+          SERP_PROVIDER: ${{ vars.SERP_PROVIDER }}
         run: npx tsx src/runner/execute-job.ts --job-id "${{ inputs.job_id }}"
+
+      - name: Report runner failure
+        if: failure() || cancelled()
+        run: |
+          echo "::error::Magnify audit job ${{ inputs.job_id }} (${{ inputs.job_type }}) failed or was cancelled. If lease was active, Worker reaper will reclaim/retry after lease expiry."

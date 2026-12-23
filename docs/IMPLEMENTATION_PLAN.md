@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Superseded by V4 2-Step Architecture:** Historical implementation plan. Refer to [README.md](../README.md), [ARCHITECTURE.md](./ARCHITECTURE.md), and [PROGRESS.md](./PROGRESS.md) for the current 2-step outreach implementation.
+
 # Magnify V4 Outreach Platform — Sequenced Implementation Plan & Tracker
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:executing-plans` or `superpowers:subagent-driven-development` to execute this plan **one sequence at a time**. Every sequence below uses checkbox (`- [ ]`) syntax and has an explicit status banner that MUST be flipped to `[x] Implemented & Verified (YYYY-MM-DD)` only after `npm run typecheck` and `npm test` pass and `docs/DECISIONS.md` + `docs/PROGRESS.md` are updated.

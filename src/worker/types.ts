@@ -5,6 +5,7 @@ export interface WorkerEnv {
   ARTIFACTS_BUCKET: R2BucketLike;
   OPERATOR_EMAIL: string;
   SESSION_HMAC_SECRET: string;
+  SESSION_HMAC_SECRET_PREVIOUS?: string;
   RUNNER_CALLBACK_SECRET: string;
   GOOGLE_OAUTH_CLIENT_ID?: string;
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
@@ -22,6 +23,5 @@ export interface WorkerEnv {
   GH_REPO_NAME?: string;
   GH_BRANCH?: string;
   TALLY_QUALIFY_FORM_URL?: string;
-  TALLY_API_KEY?: string;
   APP_BASE_URL?: string;
 }

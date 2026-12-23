@@ -98,6 +98,7 @@ export interface FullAuditOptions {
   outputDir?: string;
   noPdf?: boolean;
   pdfMode?: "both" | "brief" | "dossier" | "none";
+  brandingPath?: string;
   noAi?: boolean;
   pdfOut?: string;
   keepBrowserOpen?: boolean;
@@ -250,6 +251,7 @@ export async function runStage4SynthesisAndPdf(
     pdfOut?: string;
     auditId?: string;
     outputDir?: string;
+    brandingPath?: string;
     keepBrowserOpen?: boolean;
     onProgress?: (stage: "stage4_synthesis" | "stage4_pdf", msg: string) => void;
   } = {},
@@ -564,6 +566,7 @@ export async function swapCompetitorAndRecompile(
     pdfOut?: string;
     auditId?: string;
     outputDir?: string;
+    brandingPath?: string;
     keepBrowserOpen?: boolean;
   },
 ): Promise<FullAuditReport> {
@@ -711,6 +714,7 @@ export async function swapCompetitorAndRecompile(
       pdfOut: params.pdfOut,
       auditId: effectiveAuditId,
       outputDir: params.outputDir,
+      brandingPath: params.brandingPath,
       keepBrowserOpen: true,
     });
 
@@ -1043,6 +1047,7 @@ export async function runFullAudit(
       pdfOut: options.pdfOut,
       auditId: effectiveAuditId,
       outputDir: options.outputDir,
+      brandingPath: options.brandingPath,
       keepBrowserOpen: true,
       onProgress: (st, msg) => emit(st, msg),
     });

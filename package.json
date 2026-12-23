@@ -18,7 +18,8 @@
     "worker:deploy": "wrangler deploy",
     "db:migrate:local": "wrangler d1 migrations apply magnify-outreach-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply magnify-outreach-db --remote",
-    "preflight": "tsx scripts/preflight-check.ts"
+    "preflight": "tsx scripts/preflight-check.ts",
+    "preflight:deploy": "tsx scripts/preflight-check.ts --strict-deploy"
   },
   "dependencies": {
     "@axe-core/playwright": "^4.14.1",

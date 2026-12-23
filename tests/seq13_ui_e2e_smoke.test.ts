@@ -297,10 +297,16 @@ describe("Seq13 — Complete Anti-Slop SPA & Playwright UI E2E Smoke", () => {
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
     const externalFontRequests: string[] = [];
+    const api404s: string[] = [];
 
     page.on("pageerror", (err) => pageErrors.push(err.message));
     page.on("console", (msg) => {
       if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("response", (res) => {
+      if (res.status() === 404 && res.url().includes("/api/")) {
+        api404s.push(res.url());
+      }
     });
     page.on("request", (req) => {
       if (req.url().includes("fonts.googleapis.com") || req.url().includes("fonts.gstatic.com")) {
@@ -321,10 +327,12 @@ describe("Seq13 — Complete Anti-Slop SPA & Playwright UI E2E Smoke", () => {
       expect(el, `Retired nav link ${removed} should be removed`).toBeNull();
     }
 
-    // 2. Collapsible Setup Checklist + Unified Leads Sheet Bar + Collapsible Top Intake (Single & Batch/CSV)
+    // 2. Collapsible Setup Checklist + Unified Leads Sheet Bar + Pagination + 2-Step Email Modal
     await page.waitForSelector("#gsheet-table");
     await page.waitForSelector("#sheet-pills");
     await page.waitForSelector("#readiness-strip");
+    await page.waitForSelector("#sheet-pagination");
+    expect(await page.textContent("#sheet-pagination")).toContain("Showing 1–1 of 1");
 
     // Verify duplicate sheet toolbar buttons and pre-screen pills are completely removed
     expect(await page.$("#btn-sheet-new-lead")).toBeNull();
@@ -337,16 +345,24 @@ describe("Seq13 — Complete Anti-Slop SPA & Playwright UI E2E Smoke", () => {
     expect(await page.getAttribute("#gsheet-table", "class")).toContain("is-compact");
     await page.click("#btn-toggle-ai-cols");
     expect(await page.getAttribute("#gsheet-table", "class")).not.toContain("is-compact");
-    const sheetHeader = await page.textContent("#gsheet-table thead");
-    expect(sheetHeader).toContain("Top Competitor");
-    expect(sheetHeader).toContain("Primary Outreach Goals");
-    expect(sheetHeader).toContain("Online Visibility");
-    expect(sheetHeader).toContain("Angle");
-    expect(sheetHeader).toContain("Top Findings");
-    expect(sheetHeader).toContain("Accuracy");
+    const sheetHeader = (await page.textContent("#gsheet-table thead")) ?? "";
+    expect(sheetHeader.toLowerCase()).toContain("top competitor");
+    expect(sheetHeader.toLowerCase()).toContain("primary outreach goals");
+    expect(sheetHeader.toLowerCase()).toContain("online visibility");
+    expect(sheetHeader.toLowerCase()).toContain("angle");
+    expect(sheetHeader.toLowerCase()).toContain("top findings");
+    expect(sheetHeader.toLowerCase()).toContain("accuracy");
     expect(sheetHeader).not.toContain("Verdict");
 
-    // Verify topbar + New Lead toggles the collapsible top intake panel (collapsed when 1+ leads exist)
+    // Open 2-step email modal from Sheet and verify Email 1 PDF + Email 2 Micropage labels
+    await page.click("[data-open-email]");
+    await page.waitForSelector("#dlg-sheet-email[open]");
+    expect(await page.textContent("#tab-em-1")).toContain("Email 1 — Intro + 2-page PDF attached");
+    expect(await page.textContent("#tab-em-2")).toContain("Email 2 — Reply with micropage link");
+    await page.click("#btn-dlg-em-close");
+    await page.waitForSelector("#gsheet-table");
+
+    // Verify topbar + New lead toggles the collapsible top intake panel (collapsed when 1+ leads exist)
     expect(await page.isHidden("#intake-panel")).toBe(true);
     await page.click("#btn-topbar-new-lead");
     expect(await page.isHidden("#intake-panel")).toBe(false);
@@ -360,7 +376,7 @@ describe("Seq13 — Complete Anti-Slop SPA & Playwright UI E2E Smoke", () => {
     await page.click("#btn-intake-hide");
     expect(await page.isHidden("#intake-panel")).toBe(true);
 
-    // 3. Visit #/audits/smileclinic.co.za and verify 3 deliverable-focused tabs (2-Page Dossier, Microsite 8-Page, Raw Signals)
+    // 3. Visit #/audits/smileclinic.co.za and verify 3 deliverable-focused tabs (2-page dossier, Microsite 8-page, Raw signals)
     await page.goto(`${baseUrl}/#/audits/smileclinic.co.za`);
     await page.waitForSelector(".ws-tabs");
     expect(await page.$("#wf-status")).toBeNull();
@@ -369,11 +385,11 @@ describe("Seq13 — Complete Anti-Slop SPA & Playwright UI E2E Smoke", () => {
     }
     expect(await page.locator("[data-ws-tab]").count()).toBe(3);
 
-    // Tab 1: 2-Page Dossier
+    // Tab 1: 2-page dossier
     await page.click('[data-ws-tab="brief"]');
     await page.waitForSelector("#details-edit-brief");
 
-    // Tab 2: Microsite (8-Page) — live by default with 1-click Copy Link & Unpublish/Publish toggle
+    // Tab 2: Microsite (8-page) — live by default with ?preview=1 iframe, 1-click Copy Link & Unpublish/Publish toggle
     await page.click('[data-ws-tab="microsite"]');
     await page.waitForSelector("#btn-copy-microsite-url");
     await page.waitForSelector("#btn-toggle-microsite");
@@ -382,33 +398,34 @@ describe("Seq13 — Complete Anti-Slop SPA & Playwright UI E2E Smoke", () => {
     await page.waitForSelector("#btn-publish-inline");
     await page.click("#btn-publish-inline");
     await page.waitForSelector("#microsite-iframe");
+    expect(await page.getAttribute("#microsite-iframe", "src")).toContain("?preview=1");
 
-    // Tab 3: Raw Signals — 5 collapsible <details> sections
+    // Tab 3: Raw signals — 5 collapsible <details> sections
     await page.click('[data-ws-tab="signals"]');
     expect(await page.locator("details.ws-collapse").count()).toBe(5);
     const swapDlg = await page.$("#dlg-swap-competitor");
     expect(swapDlg).not.toBeNull();
 
-    // 4. Visit #/outreach and verify unified 3-tab plain-English Outreach (Drafts, Replies, Email copy)
+    // 4. Visit #/outreach and verify 2-step 3-tab Outreach Hub (Replies & inbox, Drafts & activity, Performance & KPIs)
     await page.goto(`${baseUrl}/#/outreach`);
     await page.waitForSelector("#outreach-tabs");
     expect(await page.locator("[data-outreach-tab]").count()).toBe(3);
     expect(await page.$(".kanban-board")).toBeNull();
     expect(await page.$(".kpi-card-v4")).toBeNull();
-    await page.click('[data-outreach-tab="replies"]');
+    await page.click('[data-outreach-tab="drafts"]');
     await page.waitForSelector("#outreach-tab-host");
-    await page.click('[data-outreach-tab="copy"]');
-    await page.waitForSelector("#frm-template");
-    await page.fill("#tpl-body", "Amazing transformative solution!");
-    const linterText = await page.textContent("#tpl-linter-out");
-    expect(linterText).toContain("transformative");
+    await page.click('[data-outreach-tab="kpis"]');
+    await page.waitForSelector("#outreach-tab-host");
+    expect(await page.textContent("#outreach-tab-host")).toContain("Audits completed");
 
-    // 5. Visit #/settings and verify compact Personal Setup + Gmail + Do-Not-Email (no Agency Branding Studio)
+    // 5. Visit #/settings and verify Personal Setup + Gmail + Agency Branding + Do-Not-Email (no dead send_window inputs)
     await page.goto(`${baseUrl}/#/settings`);
     await page.waitForSelector("#operator-profile-card");
     await page.waitForSelector("#gmail-oauth-card");
+    await page.waitForSelector("#frm-branding");
     await page.waitForSelector("#suppression-panel");
-    expect(await page.$("#frm-branding")).toBeNull();
+    expect(await page.$("#op-win-start")).toBeNull();
+    expect(await page.$("#op-win-end")).toBeNull();
 
     await page.fill("#op-postal", "123 Rivonia Rd, Sandton, 2196");
     await page.click("#btn-op-save");
@@ -419,6 +436,10 @@ describe("Seq13 — Complete Anti-Slop SPA & Playwright UI E2E Smoke", () => {
     });
     expect(opVerify.operator.physicalPostalAddress).toBe("123 Rivonia Rd, Sandton, 2196");
 
+    await page.fill("#br-name", "Acme Digital ZA");
+    await page.click("#btn-br-save");
+    await page.waitForTimeout(150);
+
     await page.fill("#sup-val-inp", "blocked-test.co.za");
     await page.click("#btn-sup-add");
     await page.waitForSelector("[data-sup-del]");
@@ -427,6 +448,7 @@ describe("Seq13 — Complete Anti-Slop SPA & Playwright UI E2E Smoke", () => {
     await page.waitForTimeout(150);
     expect(await page.textContent("#sup-list")).not.toContain("blocked-test.co.za");
 
+    expect(api404s).toEqual([]);
     expect(externalFontRequests).toEqual([]);
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);

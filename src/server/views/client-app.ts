@@ -24,8 +24,13 @@ export const DASHBOARD_CLIENT_JS = `
     });
 
     document.querySelectorAll('[data-zoom-src]').forEach((el) => {
-      el.addEventListener('click', () => {
-        openLightbox(el.getAttribute('data-zoom-src'), el.getAttribute('data-zoom-title'));
+      const openZoom = () => openLightbox(el.getAttribute('data-zoom-src'), el.getAttribute('data-zoom-title'));
+      el.addEventListener('click', openZoom);
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openZoom();
+        }
       });
     });
 
@@ -52,6 +57,47 @@ export const DASHBOARD_CLIENT_JS = `
         dlg.showModal();
       });
     });
+
+    document.querySelectorAll('[data-add-comp-cand]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const inp = $('inp-add-competitor');
+        if (inp) {
+          inp.value = btn.getAttribute('data-add-comp-cand') || '';
+          inp.focus();
+        }
+      });
+    });
+
+    const addCompBtn = $('btn-add-competitor');
+    if (addCompBtn) {
+      addCompBtn.addEventListener('click', async () => {
+        const withDomain = ($('inp-add-competitor') && $('inp-add-competitor').value || '').trim();
+        if (!withDomain) { showToast('Enter a competitor domain'); return; }
+        addCompBtn.disabled = true;
+        try {
+          const res = await apiFetch('/api/audits/' + encId + '/swap-competitor', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ replaceDomain: '', withDomain, rerunAi: true }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) {
+            if (data.queued && data.job) {
+              watchBackgroundJob(data.job);
+              showToast('Competitor benchmark queued');
+            } else {
+              activeAudit = { id, report: data.report };
+              showToast('Competitor added & PDFs recompiled');
+              renderAuditWorkspace(id);
+            }
+          } else {
+            showToast(data.error || 'Could not add competitor');
+          }
+        } finally {
+          addCompBtn.disabled = false;
+        }
+      });
+    }
 
     const copyUrlBtn = $('btn-copy-microsite-url');
     if (copyUrlBtn) {
@@ -206,12 +252,12 @@ export const DASHBOARD_CLIENT_JS = `
     if (btnFs) {
       btnFs.addEventListener('click', () => {
         activeProofDoc = btnFs.getAttribute('data-fs-doc') || 'brief';
-        $('fs-title').textContent = id + ' — ' + (activeProofDoc === 'brief' ? '2-Page Dossier' : '8-Page Dossier');
+        $('fs-title').textContent = id + ' — ' + (activeProofDoc === 'brief' ? '2-page dossier' : '8-page dossier');
         $('fs-seg-group').style.display = 'inline-flex';
         $('fs-btn-brief').className = 'seg-btn ' + (activeProofDoc === 'brief' ? 'active' : '');
         $('fs-btn-dossier').className = 'seg-btn ' + (activeProofDoc === 'dossier' ? 'active' : '');
         $('fs-iframe').src = '/api/audits/' + encId + '/' + activeProofDoc + '/preview?t=' + Date.now();
-        $('fullscreen-overlay').hidden = false;
+        openFullscreenOverlay(btnFs);
       });
     }
 
@@ -243,15 +289,24 @@ export const DASHBOARD_CLIENT_JS = `
     bindAuditTabEvents(id, report);
   }
 
-  async function renderAuditWorkspace(id) {
+  async function renderAuditWorkspace(id, seq, signal) {
     $('topbar-crumb').textContent = 'Magnify / ' + id;
     $('app-view').innerHTML = '<div class="page-wrap"><div class="card">Loading audit workspace...</div></div>';
-    const res = await fetch('/api/audits/' + encodeURIComponent(id));
+    let res;
+    try {
+      res = await apiFetch('/api/audits/' + encodeURIComponent(id), signal ? { signal } : undefined);
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      throw err;
+    }
+    if (seq != null && seq !== routeSeq) return;
     if (!res.ok) {
-      $('app-view').innerHTML = '<div class="page-wrap"><div class="card">Audit not found. <a href="#/sheet">Back to Leads Sheet</a></div></div>';
+      if (res.status === 401) return;
+      $('app-view').innerHTML = '<div class="page-wrap"><div class="card">Audit not found. <a href="#/sheet">Back to leads</a></div></div>';
       return;
     }
     const payload = await res.json();
+    if (seq != null && seq !== routeSeq) return;
     const report = payload.report;
     activeAudit = { id, report };
 
@@ -274,15 +329,15 @@ export const DASHBOARD_CLIENT_JS = `
     }
 
     const tabs = [
-      ['brief', '2-Page Dossier'],
-      ['microsite', 'Microsite (8-Page)'],
-      ['signals', 'Raw Signals'],
+      ['brief', '2-page dossier'],
+      ['microsite', 'Microsite (8-page)'],
+      ['signals', 'Raw signals'],
     ];
 
     $('app-view').innerHTML =
       '<div class="ws-header">' +
         '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">' +
-          '<a href="#/sheet" class="btn btn-sm">← Back to Leads</a>' +
+          '<a href="#/sheet" class="btn btn-sm">Back to leads</a>' +
           '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
             '<h1 style="font-size:19px;font-weight:600">' + esc(clientName) + '</h1>' +
             '<span class="mono" style="font-size:12.5px;color:var(--text-secondary)">' + esc(s1.target.registrableDomain) + '</span>' +
@@ -321,6 +376,18 @@ export const DASHBOARD_CLIENT_JS = `
 
   const activeJobSources = new Map();
   const activeJobPollers = new Map();
+  const activeJobsMap = new Map();
+
+  function stopAllJobWatchers() {
+    for (const es of activeJobSources.values()) {
+      try { es.close(); } catch { /* ignore */ }
+    }
+    activeJobSources.clear();
+    for (const timer of activeJobPollers.values()) {
+      clearInterval(timer);
+    }
+    activeJobPollers.clear();
+  }
 
   function updateFloatingPill(job) {
     const pill = $('floating-job-pill');
@@ -328,31 +395,55 @@ export const DASHBOARD_CLIENT_JS = `
     const txt = $('fjp-text');
     const lnk = $('fjp-link');
     if (!pill || !job) return;
+    if (job.jobId) activeJobsMap.set(job.jobId, job);
+    const runningCount = Array.from(activeJobsMap.values()).filter(
+      (j) => j.status !== 'completed' && j.status !== 'failed',
+    ).length;
     pill.hidden = false;
     if (job.status === 'completed') {
       dot.className = 'dot dot-pass';
-      txt.textContent = 'Ready: ' + (job.auditId || job.domain);
+      txt.textContent = (runningCount > 0 ? runningCount + ' running · ' : '') + 'Ready: ' + (job.auditId || job.domain);
       lnk.textContent = 'Open audit';
       lnk.href = '#/audits/' + encodeURIComponent(job.auditId || job.domain);
       lnk.onclick = null;
       lnk.hidden = false;
     } else if (job.status === 'failed') {
       dot.className = 'dot dot-fail';
-      txt.textContent = 'Failed: ' + job.domain;
+      txt.textContent = (runningCount > 0 ? runningCount + ' running · ' : '') + 'Failed: ' + job.domain;
       lnk.hidden = true;
     } else {
       dot.className = 'dot dot-warn';
-      txt.textContent = 'Audit: ' + job.domain + ' · ' + job.stage;
+      txt.textContent = (runningCount > 1 ? '(' + runningCount + ' active) ' : '') + 'Audit: ' + job.domain + ' · ' + job.stage;
       lnk.hidden = true;
     }
   }
 
   async function onJobTerminal(job) {
     await refreshSidebarAndStatus();
-    if (location.hash === '#/sheet' || location.hash === '' || location.hash === '#/') {
+    const targetId = job.auditId || job.domain;
+    if (job.status === 'completed' && targetId) {
+      showToast('Audit complete for ' + targetId, {
+        label: 'Open',
+        href: '#/audits/' + encodeURIComponent(targetId),
+      });
+    } else if (job.status === 'failed') {
+      showToast('Audit failed for ' + (job.domain || targetId));
+    }
+
+    const hash = location.hash || '#/sheet';
+    const onSheet = hash === '#/sheet' || hash === '' || hash === '#/';
+    const hasOpenModal = Boolean(document.querySelector('dialog[open]'));
+    const activeEl = document.activeElement;
+    const isEditingInline = Boolean(
+      activeEl &&
+      activeEl.matches &&
+      activeEl.matches('.gsheet-cell-input, .gsheet-select, #intake-url, #intake-batch-text')
+    );
+
+    if (onSheet && !hasOpenModal && !isEditingInline) {
       await renderSheetView();
-    } else if (job.auditId && location.hash.startsWith('#/audits/')) {
-      await renderAuditWorkspace(job.auditId);
+    } else if (targetId && hash === '#/audits/' + encodeURIComponent(targetId) && !hasOpenModal) {
+      await renderAuditWorkspace(targetId);
     }
   }
 
@@ -360,7 +451,7 @@ export const DASHBOARD_CLIENT_JS = `
     if (activeJobPollers.has(jobId)) return;
     const timer = setInterval(async () => {
       try {
-        const res = await fetch('/api/jobs/' + encodeURIComponent(jobId));
+        const res = await apiFetch('/api/jobs/' + encodeURIComponent(jobId));
         if (!res.ok) {
           clearInterval(timer);
           activeJobPollers.delete(jobId);
@@ -414,31 +505,44 @@ export const DASHBOARD_CLIENT_JS = `
 
   async function syncActiveJobs() {
     try {
-      const res = await fetch('/api/jobs/active');
+      const res = await apiFetch('/api/jobs/active');
       if (!res.ok) return;
       const d = await res.json();
       const jobs = d.jobs || [];
-      if (jobs.length > 0) {
-        watchBackgroundJob(jobs[0]);
+      for (const j of jobs) {
+        watchBackgroundJob(j);
       }
     } catch {
       // ignore
     }
   }
 
-  async function renderSettings() {
+  async function renderSettings(seq, signal) {
     $('topbar-crumb').textContent = 'Magnify / Settings';
-    const [opRes, blRes, gRes, supRes] = await Promise.all([
-      fetch('/api/operator').catch(() => null),
-      fetch('/api/blocklist'),
-      fetch('/api/oauth/gmail/status').catch(() => null),
-      fetch('/api/suppression').catch(() => null),
-    ]);
+    const fetchOpts = signal ? { signal } : undefined;
+    let opRes, blRes, gRes, supRes, brRes;
+    try {
+      [opRes, blRes, gRes, supRes, brRes] = await Promise.all([
+        apiFetch('/api/operator', fetchOpts).catch(() => null),
+        apiFetch('/api/blocklist', fetchOpts),
+        apiFetch('/api/oauth/gmail/status', fetchOpts).catch(() => null),
+        apiFetch('/api/suppression', fetchOpts).catch(() => null),
+        apiFetch('/api/branding', fetchOpts).catch(() => null),
+      ]);
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      throw err;
+    }
+    if (seq != null && seq !== routeSeq) return;
+    if ((opRes && opRes.status === 401) || blRes.status === 401) return;
+
     const opData = opRes && opRes.ok ? await opRes.json() : { operator: {} };
     const op = opData.operator || {};
-    const blData = await blRes.json();
+    const blData = blRes.ok ? await blRes.json() : { domains: [] };
     const gData = gRes && gRes.ok ? await gRes.json() : { connections: [] };
     const supData = supRes && supRes.ok ? await supRes.json() : { entries: [] };
+    const brData = brRes && brRes.ok ? await brRes.json() : { branding: {}, hasLogo: false, logoDataUri: null };
+    const branding = brData.branding || {};
 
     const gmailConns = gData.connections || [];
     const primaryGmail = gmailConns[0] || null;
@@ -463,12 +567,12 @@ export const DASHBOARD_CLIENT_JS = `
       '</div>';
     };
 
-    $('app-view').innerHTML = '<div class="page-wrap" style="display:flex;flex-direction:column;gap:14px">' +
+    $('app-view').innerHTML = '<div class="page-wrap" style="display:flex;flex-direction:column;gap:16px">' +
       '<div class="grid-2">' +
         /* Card 1: Your Info */
         '<div class="card" id="operator-profile-card">' +
-          '<h1 class="page-title" style="margin-bottom:4px">Your Info</h1>' +
-          '<p class="page-sub" style="margin-bottom:14px">Used on your email footer and booking links.</p>' +
+          '<h1 class="page-title" style="margin-bottom:4px">Your info</h1>' +
+          '<p class="page-sub" style="margin-bottom:16px">Used on your email footer and booking links</p>' +
           '<form id="frm-operator">' +
             '<div class="form-group"><label class="form-label" for="op-display-name">Your name</label><input class="input" id="op-display-name" value="' + esc(op.displayName || '') + '" required /></div>' +
             '<div class="form-group"><label class="form-label" for="op-booking">Booking / Tally link</label><input class="input" id="op-booking" value="' + esc(op.bookingLink || '') + '" placeholder="https://tally.so/r/..." /></div>' +
@@ -476,18 +580,11 @@ export const DASHBOARD_CLIENT_JS = `
               '<label class="form-label" for="op-postal">Postal address (required in email footer)</label>' +
               '<input class="input" id="op-postal" value="' + esc(op.physicalPostalAddress || '') + '" placeholder="123 Main Rd, Sandton, Johannesburg, 2196" />' +
             '</div>' +
-            '<details style="margin-bottom:14px">' +
-              '<summary style="font-size:12.5px;color:var(--text-secondary);cursor:pointer">Daily sending limit &amp; window</summary>' +
-              '<div class="form-row-3" style="margin-top:10px">' +
+            '<details style="margin-bottom:16px">' +
+              '<summary style="font-size:12.5px;color:var(--text-secondary);cursor:pointer">Daily sending limit &amp; timezone</summary>' +
+              '<div class="form-row-2" style="margin-top:12px">' +
                 '<div class="form-group"><label class="form-label" for="op-cap">Daily limit</label><input class="input num" type="number" min="1" max="200" id="op-cap" value="' + esc(op.dailySendCap || 25) + '" /></div>' +
                 '<div class="form-group"><label class="form-label" for="op-tz">Timezone</label><input class="input mono" id="op-tz" value="' + esc(op.timezone || 'UTC') + '" placeholder="Africa/Johannesburg" /></div>' +
-                '<div class="form-group"><label class="form-label">Window (UTC)</label>' +
-                  '<div style="display:flex;gap:6px;align-items:center">' +
-                    '<input class="input mono" id="op-win-start" value="' + esc(op.sendWindowStartUtc || '07:00') + '" />' +
-                    '<span>–</span>' +
-                    '<input class="input mono" id="op-win-end" value="' + esc(op.sendWindowEndUtc || '15:00') + '" />' +
-                  '</div>' +
-                '</div>' +
               '</div>' +
             '</details>' +
             '<button type="submit" class="btn btn-primary btn-sm" id="btn-op-save">Save settings</button>' +
@@ -495,8 +592,8 @@ export const DASHBOARD_CLIENT_JS = `
         '</div>' +
 
         /* Card 2: Gmail Connection */
-        '<div class="card" id="gmail-oauth-card"><h2 style="font-size:17px;margin-bottom:6px">Gmail Connection (Drafts-Only)</h2>' +
-          '<p class="page-sub" style="margin-bottom:12px">Magnify only creates drafts in your Gmail — it never sends emails without you.</p>' +
+        '<div class="card" id="gmail-oauth-card"><h2 style="font-size:17px;margin-bottom:6px">Gmail connection (drafts-only)</h2>' +
+          '<p class="page-sub" style="margin-bottom:12px">Magnify only creates drafts in your Gmail — it never sends emails without you</p>' +
           (gmailErr
             ? '<div style="padding:10px 12px;border-radius:8px;background:var(--fail-bg);color:var(--fail-fg);font-size:13px;margin-bottom:10px"><strong>Connection failed:</strong> ' + esc(gmailErr) + '</div>'
             : gmailParam === 'connected'
@@ -505,17 +602,52 @@ export const DASHBOARD_CLIENT_JS = `
           (primaryGmail
             ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:var(--bg-subtle);border-radius:8px;margin-bottom:12px;font-size:13px">' +
                 '<strong class="mono">' + esc(primaryGmail.senderEmail) + '</strong>' +
-                '<span class="badge ' + (primaryGmail.status === 'connected' ? 'badge-pass' : 'badge-fail') + '">' + esc(primaryGmail.status) + '</span>' +
+                '<span class="badge ' + ((primaryGmail.status === 'connected' || primaryGmail.status === 'active') ? 'badge-pass' : 'badge-fail') + '">' + esc(primaryGmail.status) + '</span>' +
               '</div>'
             : '<div style="font-size:13px;color:var(--text-muted);margin-bottom:12px">No Gmail account connected yet.</div>') +
-          '<a href="/api/oauth/gmail/start" class="btn btn-primary btn-sm">' + (primaryGmail ? 'Reconnect Gmail' : 'Connect Gmail') + '</a>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+            '<a href="/api/oauth/gmail/start" class="btn btn-primary btn-sm">' + (primaryGmail ? 'Reconnect Gmail' : 'Connect Gmail') + '</a>' +
+            (primaryGmail && (primaryGmail.status === 'connected' || primaryGmail.status === 'active')
+              ? '<button type="button" class="btn btn-sm btn-danger" id="btn-gmail-disconnect" data-conn-id="' + esc(primaryGmail.id) + '">Disconnect Gmail</button>'
+              : '') +
+          '</div>' +
         '</div>' +
       '</div>' +
 
+      /* Card 2B: Agency Branding */
+      '<div class="card" id="agency-branding-card">' +
+        '<h2 style="font-size:17px;margin-bottom:6px">Agency branding</h2>' +
+        '<p class="page-sub" style="margin-bottom:16px">Applied to 2-page PDFs, 8-page dossiers, and hosted micropages</p>' +
+        '<form id="frm-branding">' +
+          '<div class="form-row-2">' +
+            '<div class="form-group"><label class="form-label" for="br-name">Agency name</label><input class="input" id="br-name" value="' + esc(branding.agencyName || '') + '" placeholder="Magnify" /></div>' +
+            '<div class="form-group"><label class="form-label" for="br-tagline">Tagline</label><input class="input" id="br-tagline" value="' + esc(branding.agencyTagline || '') + '" placeholder="Digital Growth &amp; SEO Audits" /></div>' +
+            '<div class="form-group"><label class="form-label" for="br-email">Agency email</label><input class="input mono" id="br-email" type="email" value="' + esc(branding.agencyEmail || '') + '" placeholder="hello@agency.co.za" /></div>' +
+            '<div class="form-group"><label class="form-label" for="br-phone">Agency phone</label><input class="input" id="br-phone" value="' + esc(branding.agencyPhone || '') + '" placeholder="+27 11 555 0100" /></div>' +
+            '<div class="form-group"><label class="form-label" for="br-web">Agency website</label><input class="input mono" id="br-web" value="' + esc(branding.agencyWebsite || '') + '" placeholder="https://agency.co.za" /></div>' +
+            '<div class="form-group"><label class="form-label">Brand colors (ink / accent)</label>' +
+              '<div style="display:flex;gap:8px;align-items:center">' +
+                '<input class="input mono" id="br-ink" value="' + esc(branding.primaryInkColor || '#0D3852') + '" placeholder="#0D3852" style="width:110px" />' +
+                '<input class="input mono" id="br-accent" value="' + esc(branding.accentColor || '#FE8C08') + '" placeholder="#FE8C08" style="width:110px" />' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:8px">' +
+            '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
+              (brData.logoDataUri ? '<img src="' + esc(brData.logoDataUri) + '" alt="Agency logo preview" style="max-height:32px;border-radius:4px;border:1px solid var(--border-hairline)" />' : '') +
+              '<label for="br-logo-file" class="btn btn-sm" style="cursor:pointer">Upload logo</label>' +
+              '<input type="file" id="br-logo-file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden />' +
+              (brData.hasLogo ? '<button type="button" class="btn btn-sm btn-danger" id="btn-br-logo-del">Remove logo</button>' : '') +
+            '</div>' +
+            '<button type="submit" class="btn btn-primary btn-sm" id="btn-br-save">Save branding</button>' +
+          '</div>' +
+        '</form>' +
+      '</div>' +
+
       /* Card 3: Do-Not-Email & Blocked Domains */
-      '<div class="card" id="suppression-panel"><h2 style="font-size:16px;margin-bottom:6px">Do-Not-Email List (' + supEntries.length + ')</h2>' +
-        '<p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:10px">Magnify skips these emails and domains automatically.</p>' +
-        '<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">' +
+      '<div class="card" id="suppression-panel"><h2 style="font-size:16px;margin-bottom:6px">Do-not-email list (' + supEntries.length + ')</h2>' +
+        '<p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:12px">Magnify skips these emails and domains automatically</p>' +
+        '<div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">' +
           '<input class="input" id="sup-val-inp" placeholder="email@domain.com or domain.com" style="flex:1;min-width:170px" />' +
           '<select class="select" id="sup-reason-sel" style="width:auto">' +
             '<option value="manual_block">Manual block</option>' +
@@ -542,10 +674,10 @@ export const DASHBOARD_CLIENT_JS = `
         '</div>' +
         '<details>' +
           '<summary style="font-size:12.5px;color:var(--text-secondary);cursor:pointer">Competitor directory blocklist (' + domains.length + ')</summary>' +
-          '<div style="margin-top:10px">' +
-            '<div style="display:flex;gap:8px;margin-bottom:10px"><input class="input" id="bl-add-inp" placeholder="directory.co.za" /><button type="button" class="btn btn-sm" id="btn-bl-add">Add</button></div>' +
+          '<div style="margin-top:12px">' +
+            '<div style="display:flex;gap:8px;margin-bottom:12px"><input class="input" id="bl-add-inp" placeholder="directory.co.za" /><button type="button" class="btn btn-sm" id="btn-bl-add">Add</button></div>' +
             '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-              domains.map((d) => '<span class="swatch-pill">' + esc(d) + ' <button type="button" data-bl-del="' + esc(d) + '" style="border:none;background:none;cursor:pointer;color:var(--fail-fg)">×</button></span>').join('') +
+              domains.map((d) => '<span class="swatch-pill">' + esc(d) + ' <button type="button" data-bl-del="' + esc(d) + '" aria-label="Remove blocked domain" style="border:none;background:none;cursor:pointer;color:var(--fail-fg)">×</button></span>').join('') +
             '</div>' +
           '</div>' +
         '</details>' +
@@ -561,7 +693,7 @@ export const DASHBOARD_CLIENT_JS = `
               quotaRow('Serper SERP', usage.serperSerp, caps.serperSerp) +
               quotaRow('Open PageRank domains', usage.openPageRankDomains, caps.openPageRankDomains) +
               quotaRow('PageSpeed Insights', usage.pageSpeedCalls, null) +
-              quotaRow('Gemini Synthesis', usage.geminiCalls, null) +
+              quotaRow('Gemini synthesis', usage.geminiCalls, null) +
               quotaRow('Audits completed', usage.auditsRunThisMonth, null) +
             '</div>' +
             '<div style="display:flex;flex-direction:column;gap:8px">' +
@@ -580,10 +712,8 @@ export const DASHBOARD_CLIENT_JS = `
         bookingLink: $('op-booking').value.trim() || null,
         dailySendCap: Number($('op-cap').value) || 25,
         timezone: $('op-tz').value.trim() || 'UTC',
-        sendWindowStartUtc: $('op-win-start').value.trim() || '07:00',
-        sendWindowEndUtc: $('op-win-end').value.trim() || '15:00',
       };
-      const res = await fetch('/api/operator', {
+      const res = await apiFetch('/api/operator', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -596,12 +726,104 @@ export const DASHBOARD_CLIENT_JS = `
       }
     });
 
+    const disconnectBtn = $('btn-gmail-disconnect');
+    if (disconnectBtn) {
+      disconnectBtn.addEventListener('click', async () => {
+        disconnectBtn.disabled = true;
+        try {
+          const connId = disconnectBtn.getAttribute('data-conn-id');
+          const res = await apiFetch('/api/oauth/gmail/disconnect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(connId ? { connectionId: connId } : {}),
+          });
+          if (res.ok) {
+            showToast('Gmail disconnected');
+            renderSettings();
+          } else {
+            const err = await res.json().catch(() => ({}));
+            showToast(err.error || 'Could not disconnect Gmail');
+          }
+        } finally {
+          disconnectBtn.disabled = false;
+        }
+      });
+    }
+
+    $('frm-branding').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = $('btn-br-save');
+      if (btn) btn.disabled = true;
+      try {
+        const payload = {
+          agencyName: $('br-name').value.trim(),
+          agencyTagline: $('br-tagline').value.trim(),
+          agencyEmail: $('br-email').value.trim(),
+          agencyPhone: $('br-phone').value.trim(),
+          agencyWebsite: $('br-web').value.trim(),
+          primaryInkColor: $('br-ink').value.trim(),
+          accentColor: $('br-accent').value.trim(),
+        };
+        const res = await apiFetch('/api/branding', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          showToast('Branding saved');
+          renderSettings();
+        } else {
+          const err = await res.json().catch(() => ({}));
+          showToast(err.error || 'Failed to save branding');
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    const brLogoInp = $('br-logo-file');
+    if (brLogoInp) {
+      brLogoInp.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const res = await apiFetch('/api/branding/logo', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dataUrl: String(reader.result || ''), filename: file.name }),
+          });
+          if (res.ok) {
+            showToast('Logo uploaded');
+            renderSettings();
+          } else {
+            const err = await res.json().catch(() => ({}));
+            showToast(err.error || 'Logo upload failed');
+          }
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    const brLogoDel = $('btn-br-logo-del');
+    if (brLogoDel) {
+      brLogoDel.addEventListener('click', async () => {
+        const res = await apiFetch('/api/branding/logo', { method: 'DELETE' });
+        if (res.ok) {
+          showToast('Logo removed');
+          renderSettings();
+        } else {
+          showToast('Could not remove logo');
+        }
+      });
+    }
+
     $('btn-sup-add').addEventListener('click', async () => {
       const val = ($('sup-val-inp').value || '').trim().toLowerCase();
       const reason = $('sup-reason-sel').value || 'manual_block';
       if (!val) { showToast('Enter an email or domain'); return; }
       const entryType = val.includes('@') ? 'email' : 'domain';
-      const res = await fetch('/api/suppression', {
+      const res = await apiFetch('/api/suppression', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entryType, value: val, reason }),
@@ -618,7 +840,7 @@ export const DASHBOARD_CLIENT_JS = `
     document.querySelectorAll('[data-sup-del]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const sid = btn.getAttribute('data-sup-del');
-        const res = await fetch('/api/suppression/' + encodeURIComponent(sid), { method: 'DELETE' });
+        const res = await apiFetch('/api/suppression/' + encodeURIComponent(sid), { method: 'DELETE' });
         if (res.ok) {
           showToast('Removed');
           renderSettings();
@@ -629,17 +851,22 @@ export const DASHBOARD_CLIENT_JS = `
     $('btn-bl-add').addEventListener('click', async () => {
       const dom = $('bl-add-inp').value.trim();
       if (!dom) return;
-      await fetch('/api/blocklist', {
+      const res = await apiFetch('/api/blocklist', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ domain: dom }),
       });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || 'Invalid domain');
+        return;
+      }
       renderSettings();
     });
 
     document.querySelectorAll('[data-bl-del]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        await fetch('/api/blocklist/' + encodeURIComponent(btn.getAttribute('data-bl-del')), { method: 'DELETE' });
+        await apiFetch('/api/blocklist/' + encodeURIComponent(btn.getAttribute('data-bl-del')), { method: 'DELETE' });
         renderSettings();
       });
     });
@@ -698,7 +925,22 @@ export const DASHBOARD_CLIENT_JS = `
     });
   }
 
+  let routeSeq = 0;
+  let routeAbortController = null;
+
   async function route() {
+    const seq = ++routeSeq;
+    if (routeAbortController) {
+      try { routeAbortController.abort(); } catch { /* ignore */ }
+    }
+    routeAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const signal = routeAbortController ? routeAbortController.signal : undefined;
+
+    if (typeof document !== 'undefined' && document.body.classList.contains('sidebar-open')) {
+      document.body.classList.remove('sidebar-open');
+      if (typeof syncSidebarToggleAria === 'function') syncSidebarToggleAria();
+    }
+
     const rawHash = location.hash || '#/sheet';
     const pathHash = rawHash.split('?')[0];
     const resolvedNav = (pathHash === '#/' || pathHash === '#/dashboard' || pathHash === '#/intake')
@@ -712,19 +954,24 @@ export const DASHBOARD_CLIENT_JS = `
     });
 
     if (!systemStatus) await refreshSidebarAndStatus();
+    if (seq !== routeSeq) return;
 
     if (pathHash.startsWith('#/audits/')) {
-      const id = decodeURIComponent(pathHash.slice('#/audits/'.length));
-      await renderAuditWorkspace(id);
+      const id = decodeURIComponent(pathHash.slice('#/audits/'.length)).trim();
+      if (!id) {
+        location.hash = '#/sheet';
+        return;
+      }
+      await renderAuditWorkspace(id, seq, signal);
     } else if (pathHash.startsWith('#/outreach') || pathHash.startsWith('#/pipeline')) {
-      await renderOutreachView('drafts');
+      await renderOutreachView('replies');
     } else if (pathHash.startsWith('#/inbox')) {
       await renderOutreachView('replies');
     } else if (pathHash.startsWith('#/settings')) {
-      await renderSettings();
+      await renderSettings(seq, signal);
     } else if (pathHash === '#/intake') {
       await renderSheetView();
-      if (typeof toggleIntakePanel === 'function') toggleIntakePanel(true);
+      if (seq === routeSeq && typeof toggleIntakePanel === 'function') toggleIntakePanel(true);
     } else {
       await renderSheetView();
     }

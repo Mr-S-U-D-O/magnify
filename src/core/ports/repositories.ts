@@ -376,6 +376,9 @@ export interface NotificationRecord {
 export interface ArtifactStore {
   put(key: string, data: Uint8Array | string, contentType: string): Promise<{ sizeBytes: number }>;
   get(key: string): Promise<{ data: Uint8Array; contentType?: string } | null>;
+  getStream?(
+    key: string,
+  ): Promise<{ body: ReadableStream; contentType?: string; size?: number } | null>;
   deletePrefix(prefix: string): Promise<void>;
 }
 
@@ -547,6 +550,10 @@ export interface StoragePorts {
       status: OutreachEmailStatus,
       limit?: number,
     ): Promise<OutreachEmailRecord[]>;
+    listSentByConnectionRecent(
+      oauthConnectionId: string,
+      limit?: number,
+    ): Promise<OutreachEmailRecord[]>;
     updateOutreachEmail(id: string, patch: Partial<OutreachEmailRecord>): Promise<void>;
     claimEmailForDrafting(id: string, nowIso: string): Promise<boolean>;
     haltLeadPendingEmails(leadId: string, contactId?: string): Promise<number>;
@@ -605,9 +612,18 @@ export interface StoragePorts {
     listRecent(operatorId: string, limit?: number): Promise<JobRecord[]>;
     update(id: string, patch: Partial<JobRecord>): Promise<void>;
     claimLease(jobId: string, nowIso: string, leaseExpiresAt: string): Promise<JobRecord | null>;
+    heartbeat(jobId: string, nowIso: string, leaseExpiresAt: string): Promise<boolean>;
+    reclaimStaleRunningJobs(
+      nowIso: string,
+      maxAttempts?: number,
+    ): Promise<{ requeued: number; failed: number }>;
   };
   notifications: {
     create(input: Omit<NotificationRecord, "id" | "readAt" | "createdAt">): Promise<NotificationRecord>;
+    createIfNotRecent(
+      input: Omit<NotificationRecord, "id" | "readAt" | "createdAt">,
+      windowHours?: number,
+    ): Promise<NotificationRecord | null>;
     listUnread(
       operatorId: string,
       options?: { limit?: number; offset?: number },

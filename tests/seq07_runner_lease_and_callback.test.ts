@@ -90,11 +90,12 @@ describe("Seq07 — HMAC Signature Verification & Replay Protection", () => {
     const secret = "runner-secret-32-chars-minimum-key";
     const nowSec = Math.floor(Date.now() / 1000);
     const body = JSON.stringify({ jobId: "job-1", status: "completed" });
-    const sig = await signRunnerPayload(secret, nowSec, body);
+    const pathName = "/api/internal/jobs/job-1/callback";
+    const sig = await signRunnerPayload(secret, nowSec, "POST", pathName, body);
 
-    expect(await verifyRunnerSignature(secret, nowSec, body, sig, nowSec + 10)).toBe(true);
-    expect(await verifyRunnerSignature(secret, nowSec, `${body} `, sig, nowSec + 10)).toBe(false);
-    expect(await verifyRunnerSignature(secret, nowSec - 301, body, sig, nowSec)).toBe(false);
+    expect(await verifyRunnerSignature(secret, nowSec, "POST", pathName, body, sig, nowSec + 10)).toBe(true);
+    expect(await verifyRunnerSignature(secret, nowSec, "POST", pathName, `${body} `, sig, nowSec + 10)).toBe(false);
+    expect(await verifyRunnerSignature(secret, nowSec - 301, "POST", pathName, body, sig, nowSec)).toBe(false);
   });
 });
 
@@ -151,7 +152,8 @@ describe("Seq07 — Runner Lease, Artifact Upload, Callback & Auto Residential R
 
     const signedFetch = async (pathname: string, method: string, body: string | Uint8Array, contentType = "application/json") => {
       const ts = Math.floor(Date.now() / 1000);
-      const sig = await signRunnerPayload(env.RUNNER_CALLBACK_SECRET, ts, body);
+      const cleanPath = pathname.split("?")[0] ?? pathname;
+      const sig = await signRunnerPayload(env.RUNNER_CALLBACK_SECRET, ts, method, cleanPath, body);
       return worker.fetch(
         new Request(`https://mag.workers.dev${pathname}`, {
           method,
@@ -262,27 +264,41 @@ describe("Seq07 — Runner Lease, Artifact Upload, Callback & Auto Residential R
     });
 
     const ts = Math.floor(Date.now() / 1000);
+    const leasePath = `/api/internal/jobs/${job.id}/lease`;
     const leaseBody = "{}";
     await worker.fetch(
-      new Request(`https://mag.workers.dev/api/internal/jobs/${job.id}/lease`, {
+      new Request(`https://mag.workers.dev${leasePath}`, {
         method: "POST",
         headers: {
           "X-Magnify-Timestamp": String(ts),
-          "X-Magnify-Signature": await signRunnerPayload(env.RUNNER_CALLBACK_SECRET, ts, leaseBody),
+          "X-Magnify-Signature": await signRunnerPayload(
+            env.RUNNER_CALLBACK_SECRET,
+            ts,
+            "POST",
+            leasePath,
+            leaseBody,
+          ),
         },
         body: leaseBody,
       }),
       env,
     );
 
+    const cbPath = `/api/internal/jobs/${job.id}/callback`;
     const cbBody = JSON.stringify({ status: "failed", wafBlocked: true, errorMessage: "Cloudflare 403 on Azure IP" });
     const cbRes = await worker.fetch(
-      new Request(`https://mag.workers.dev/api/internal/jobs/${job.id}/callback`, {
+      new Request(`https://mag.workers.dev${cbPath}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Magnify-Timestamp": String(ts),
-          "X-Magnify-Signature": await signRunnerPayload(env.RUNNER_CALLBACK_SECRET, ts, cbBody),
+          "X-Magnify-Signature": await signRunnerPayload(
+            env.RUNNER_CALLBACK_SECRET,
+            ts,
+            "POST",
+            cbPath,
+            cbBody,
+          ),
         },
         body: cbBody,
       }),
@@ -291,12 +307,19 @@ describe("Seq07 — Runner Lease, Artifact Upload, Callback & Auto Residential R
     expect(cbRes.status).toBe(200);
 
     // Pending poll endpoint for local residential runner returns the auto-queued retry job
+    const pendingPath = "/api/internal/jobs/pending";
     const pollRes = await worker.fetch(
-      new Request("https://mag.workers.dev/api/internal/jobs/pending?runner=local_cli", {
+      new Request(`https://mag.workers.dev${pendingPath}?runner=local_cli`, {
         method: "GET",
         headers: {
           "X-Magnify-Timestamp": String(ts),
-          "X-Magnify-Signature": await signRunnerPayload(env.RUNNER_CALLBACK_SECRET, ts, ""),
+          "X-Magnify-Signature": await signRunnerPayload(
+            env.RUNNER_CALLBACK_SECRET,
+            ts,
+            "GET",
+            pendingPath,
+            "",
+          ),
         },
       }),
       env,

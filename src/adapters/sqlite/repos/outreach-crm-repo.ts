@@ -248,6 +248,17 @@ export function createOutreachCrmRepos(
         );
         return rows.map(mapOutreachEmail);
       },
+      async listSentByConnectionRecent(oauthConnectionId, limit = 250) {
+        const safeLimit = Math.max(1, Math.floor(limit));
+        const rows = await db.all(
+          `SELECT * FROM outreach_emails
+           WHERE oauth_connection_id = ? AND status = 'sent'
+           ORDER BY sent_at DESC, created_at DESC
+           LIMIT ?`,
+          [oauthConnectionId, safeLimit],
+        );
+        return rows.map(mapOutreachEmail);
+      },
       async updateOutreachEmail(id, patch) {
         const m: Record<string, SqlParam> = {};
         if (patch.status !== undefined) m["status"] = patch.status;
@@ -571,6 +582,61 @@ export function createOutreachCrmRepos(
         const r = await db.first("SELECT * FROM jobs WHERE id = ?", [jobId]);
         return r ? mapJob(r) : null;
       },
+      async heartbeat(jobId, nowIso, leaseExpiresAt) {
+        const res = await db.run(
+          `UPDATE jobs
+           SET heartbeat_at = ?,
+               lease_expires_at = ?,
+               updated_at = ?
+           WHERE id = ? AND status = 'running'`,
+          [nowIso, leaseExpiresAt, nowIso, jobId],
+        );
+        return res.changes === 1;
+      },
+      async reclaimStaleRunningJobs(nowIso, maxAttempts = 2) {
+        const stale = await db.all(
+          `SELECT id, attempt_count, error_message
+           FROM jobs
+           WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`,
+          [nowIso],
+        );
+        let requeued = 0;
+        let failed = 0;
+        for (const row of stale) {
+          const id = String(row["id"]);
+          const attempts = Number(row["attempt_count"] ?? 0);
+          const prevErr = typeof row["error_message"] === "string" ? row["error_message"] : "";
+          if (attempts < maxAttempts) {
+            const nextErr = prevErr
+              ? `${prevErr}; Runner lease expired (requeued)`
+              : "Runner lease expired (requeued)";
+            await db.run(
+              `UPDATE jobs
+               SET status = 'queued',
+                   lease_expires_at = NULL,
+                   error_message = ?,
+                   updated_at = ?
+               WHERE id = ? AND status = 'running'`,
+              [nextErr.slice(0, 500), nowIso, id],
+            );
+            requeued += 1;
+          } else {
+            await db.run(
+              `UPDATE jobs
+               SET status = 'failed',
+                   stage = 'failed',
+                   lease_expires_at = NULL,
+                   error_message = 'Runner lease expired after max attempts',
+                   completed_at = ?,
+                   updated_at = ?
+               WHERE id = ? AND status = 'running'`,
+              [nowIso, nowIso, id],
+            );
+            failed += 1;
+          }
+        }
+        return { requeued, failed };
+      },
     },
 
     notifications: {
@@ -590,6 +656,19 @@ export function createOutreachCrmRepos(
           ],
         );
         return { ...input, id, readAt: null, createdAt: ts };
+      },
+      async createIfNotRecent(input, windowHours = 24) {
+        const cutoff = new Date(Date.now() - windowHours * 3600_000).toISOString();
+        const existing = await db.first(
+          input.leadId
+            ? `SELECT id FROM notifications WHERE operator_id = ? AND kind = ? AND lead_id = ? AND read_at IS NULL AND created_at >= ? LIMIT 1`
+            : `SELECT id FROM notifications WHERE operator_id = ? AND kind = ? AND lead_id IS NULL AND read_at IS NULL AND created_at >= ? LIMIT 1`,
+          input.leadId
+            ? [input.operatorId, input.kind, input.leadId, cutoff]
+            : [input.operatorId, input.kind, cutoff],
+        );
+        if (existing) return null;
+        return this.create(input);
       },
       async listUnread(operatorId, options) {
         const params: SqlParam[] = [operatorId];

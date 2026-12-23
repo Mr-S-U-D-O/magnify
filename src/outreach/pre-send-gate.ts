@@ -1,7 +1,12 @@
+import {
+  containsHallucinatedMetric,
+  containsInternalJargon,
+} from "../synthesis/guard-patterns.js";
 import { lintAndCleanClientCopy } from "../synthesis/client-copy-linter.js";
 import {
   ALLOWED_OUTREACH_VARIABLES,
   extractTemplateVariables,
+  findTemplateSyntaxErrors,
   renderMustacheTemplate,
   type OutreachVariableContext,
   type OutreachVariableName,
@@ -13,6 +18,7 @@ export interface TemplateSyntaxValidation {
   valid: boolean;
   variablesUsed: string[];
   unknownVariables: string[];
+  syntaxErrors: string[];
 }
 
 export function validateTemplateSyntax(
@@ -28,10 +34,17 @@ export function validateTemplateSyntax(
   const unknownVariables = vars.filter(
     (v) => !ALLOWED_OUTREACH_VARIABLES.has(v as OutreachVariableName),
   );
+  const syntaxErrors = Array.from(
+    new Set([
+      ...findTemplateSyntaxErrors(subjectTemplate),
+      ...findTemplateSyntaxErrors(bodyTextTemplate),
+    ]),
+  );
   return {
-    valid: unknownVariables.length === 0,
+    valid: unknownVariables.length === 0 && syntaxErrors.length === 0,
     variablesUsed: vars,
     unknownVariables,
+    syntaxErrors,
   };
 }
 
@@ -53,6 +66,7 @@ export function renderAndValidateOutreachEmail(input: {
   context: OutreachVariableContext;
   physicalPostalAddress: string;
   requirePostalAddress?: boolean;
+  requireRealUnsubscribeUrl?: boolean;
 }): PreSendGateResult {
   const errors: string[] = [];
   const lintWarnings: string[] = [];
@@ -63,10 +77,21 @@ export function renderAndValidateOutreachEmail(input: {
     );
   }
 
-  // Stage 1: AST Allowlist
+  const requireRealUnsub = input.requireRealUnsubscribeUrl ?? true;
+  const rawUnsub = input.context.unsubscribe_url?.trim() ?? "";
+  if (requireRealUnsub) {
+    if (!rawUnsub || /\/unsubscribe\/preview\b/i.test(rawUnsub) || !/^https?:\/\//i.test(rawUnsub)) {
+      errors.push("A valid signed unsubscribe URL is required before creating Gmail drafts.");
+    }
+  }
+
+  // Stage 1: AST Allowlist & Directive Syntax
   const syntax = validateTemplateSyntax(input.subjectTemplate, input.bodyTextTemplate);
-  if (!syntax.valid) {
+  if (syntax.unknownVariables.length > 0) {
     errors.push(`Unknown template variable(s): ${syntax.unknownVariables.join(", ")}`);
+  }
+  if (syntax.syntaxErrors.length > 0) {
+    errors.push(...syntax.syntaxErrors);
   }
 
   // Stage 2: Runtime Resolution & Null-Safety
@@ -100,7 +125,15 @@ export function renderAndValidateOutreachEmail(input: {
     );
   }
 
-  // Stage 4: Anti-Slop & Cold-Email Linter
+  // Stage 4: Anti-Slop, Hallucination & Cold-Email Linter
+  if (
+    containsHallucinatedMetric(renderedSubject) ||
+    containsHallucinatedMetric(renderedText) ||
+    containsInternalJargon(renderedSubject) ||
+    containsInternalJargon(renderedText)
+  ) {
+    lintWarnings.push("Unverified metric or internal audit jargon detected in rendered copy");
+  }
   const subLint = lintAndCleanClientCopy(renderedSubject, { allowTrailingPeriod: false });
   const bodyLint = lintAndCleanClientCopy(renderedText, { allowTrailingPeriod: true });
   for (const hit of [...subLint.slopHits, ...bodyLint.slopHits]) {

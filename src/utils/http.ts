@@ -5,6 +5,7 @@
 import dns from "node:dns";
 import type { ModuleResult, ModuleStatus } from "../types/audit.js";
 import { getCached, setCached } from "./cache.js";
+import { redactSensitiveText } from "./redact.js";
 import {
   assertSafePublicUrl,
   assertSafeResolvedUrl,
@@ -23,25 +24,22 @@ const SECRET_ENV_KEYS = [
   "OPEN_PAGERANK_API_KEY",
   "BRIGHTDATA_API_KEY",
   "SERPER_API_KEY",
+  "TOKEN_ENCRYPTION_KEY",
+  "GOOGLE_OAUTH_CLIENT_SECRET",
+  "SESSION_HMAC_SECRET",
 ];
+
+export { redactSensitiveText };
 
 /**
  * Scrubs API keys, Bearer tokens, and query-string `key=...` parameters from
  * error strings before they are logged, cached, or serialized into JSON reports.
  */
 export function redactSecrets(text: string): string {
-  let scrubbed = text
-    .replace(/([?&]key=)[^&\s"']+/gi, "$1[REDACTED]")
-    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1[REDACTED]")
-    .replace(/(API-OPR[:=]\s*)[^\s"']+/gi, "$1[REDACTED]");
-
-  for (const envName of SECRET_ENV_KEYS) {
-    const val = process.env[envName]?.trim().replace(/^["']|["']$/g, "");
-    if (val && val.length >= 6 && scrubbed.includes(val)) {
-      scrubbed = scrubbed.split(val).join("[REDACTED]");
-    }
-  }
-  return scrubbed;
+  return redactSensitiveText(
+    text,
+    SECRET_ENV_KEYS.map((k) => process.env[k]),
+  );
 }
 
 /**

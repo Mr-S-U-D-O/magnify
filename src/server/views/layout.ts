@@ -6,7 +6,7 @@ export const DASHBOARD_LAYOUT_HTML = `
     <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
       <div class="sidebar-head">
         <span class="brand-mark" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><circle cx="11" cy="11" r="2.2" fill="#FE8C08" stroke="none"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><circle cx="11" cy="11" r="2.2" fill="#FE8C08" stroke="none"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         </span>
         <span class="brand-word">Magnify</span>
       </div>
@@ -38,20 +38,29 @@ export const DASHBOARD_LAYOUT_HTML = `
       <div class="sidebar-divider"></div>
       <div class="recent-label">Recent audits</div>
       <ul class="recent-list" id="sidebar-recent"></ul>
-      <div class="sidebar-foot" id="sidebar-quota">SERP 0 / 5,000</div>
+      <div class="sidebar-foot">
+        <div id="sidebar-quota">SERP 0 / 5,000</div>
+        <form method="POST" action="/auth/google/logout" id="frm-sidebar-logout" hidden style="margin-top:8px">
+          <button type="submit" class="btn btn-sm" style="width:100%" id="btn-sidebar-logout">Sign out</button>
+        </form>
+      </div>
     </aside>
 
     <div class="main-col">
+      <div class="session-banner" id="session-expired-banner" role="alert" hidden>
+        <span>Your session expired — sign in again to continue.</span>
+        <a href="/auth/google/login" class="btn btn-primary btn-sm">Sign in</a>
+      </div>
       <header class="topbar">
         <div class="topbar-left">
-          <button type="button" class="icon-btn" id="btn-toggle-sidebar" aria-label="Toggle sidebar">
+          <button type="button" class="icon-btn" id="btn-toggle-sidebar" aria-label="Toggle sidebar" aria-expanded="true" aria-controls="sidebar">
             <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
           </button>
           <span class="topbar-crumb" id="topbar-crumb">Magnify / Leads</span>
         </div>
         <div style="display:flex;align-items:center;gap:10px">
           <span class="badge badge-neutral" id="topbar-api-pill">Checking APIs...</span>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-topbar-new-lead" aria-expanded="false" aria-controls="intake-panel">+ New Lead</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-topbar-new-lead" aria-expanded="false" aria-controls="intake-panel">+ New lead</button>
         </div>
       </header>
 
@@ -66,7 +75,7 @@ export const DASHBOARD_LAYOUT_HTML = `
     </p>
     <div style="display:flex;justify-content:flex-end;gap:10px">
       <button type="button" class="btn" id="btn-del-cancel" autofocus>Cancel</button>
-      <button type="button" class="btn btn-primary" style="background:var(--fail-fg);border-color:var(--fail-fg)" id="btn-del-confirm">Delete Audit</button>
+      <button type="button" class="btn btn-primary" style="background:var(--fail-fg);border-color:var(--fail-fg)" id="btn-del-confirm">Delete audit</button>
     </div>
   </dialog>
 
@@ -83,14 +92,14 @@ export const DASHBOARD_LAYOUT_HTML = `
     </label>
     <div style="display:flex;justify-content:flex-end;gap:10px">
       <button type="button" class="btn" id="btn-swap-cancel">Cancel</button>
-      <button type="button" class="btn btn-primary" id="btn-swap-confirm">Swap &amp; Recompile</button>
+      <button type="button" class="btn btn-primary" id="btn-swap-confirm">Swap &amp; recompile</button>
     </div>
   </dialog>
 
-  <div class="fullscreen-overlay" id="fullscreen-overlay" hidden>
+  <div class="fullscreen-overlay" id="fullscreen-overlay" role="dialog" aria-modal="true" aria-label="Full-screen PDF proof" hidden>
     <div class="fullscreen-bar">
       <div style="display:flex;align-items:center;gap:12px">
-        <span id="fs-title" style="font-weight:500">PDF Proof — Full Screen</span>
+        <span id="fs-title" style="font-weight:500">PDF proof — full screen</span>
         <div class="seg-group" id="fs-seg-group" style="display:none">
           <button type="button" class="seg-btn" id="fs-btn-brief">2p Brief</button>
           <button type="button" class="seg-btn" id="fs-btn-dossier">8p Dossier</button>
@@ -99,13 +108,13 @@ export const DASHBOARD_LAYOUT_HTML = `
       <button type="button" class="btn btn-sm" id="btn-fs-close">Close (Esc)</button>
     </div>
     <div class="fullscreen-body">
-      <iframe id="fs-iframe" class="proof-iframe" title="Full-Screen PDF Proof"></iframe>
+      <iframe id="fs-iframe" class="proof-iframe" title="Full-screen PDF proof"></iframe>
     </div>
   </div>
 
-  <dialog id="dlg-lightbox" class="modal" style="max-width:92vw;width:auto;padding:14px" aria-labelledby="lb-title">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:16px">
-      <h1 id="lb-title" style="font-size:14px;font-weight:600">Screenshot Preview</h1>
+  <dialog id="dlg-lightbox" class="modal" style="max-width:92vw;width:auto;padding:16px" aria-labelledby="lb-title">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:16px">
+      <h1 id="lb-title" style="font-size:14px;font-weight:600">Screenshot preview</h1>
       <button type="button" class="btn btn-sm" id="btn-lb-close" autofocus>Close</button>
     </div>
     <img id="lb-img" src="" alt="Zoomed screenshot" style="max-width:86vw;max-height:78vh;border-radius:8px;border:1px solid var(--border-hairline);display:block" />

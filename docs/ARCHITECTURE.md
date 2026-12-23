@@ -1,30 +1,43 @@
-# Magnify — Architecture
+# Magnify — Architecture (V4)
 
-## 1. Proposed Directory Structure
+## 1. Current Directory Structure
 ```text
 magnify/
-├── docs/
-│   ├── BRIEF.md
-│   ├── ARCHITECTURE.md
-│   ├── DECISIONS.md
-│   └── PROGRESS.md
+├── migrations/                    # Additive D1/SQLite migrations (0001_init.sql .. 0004_two_step_outreach.sql)
+├── docs/                          # BRIEF, ARCHITECTURE, DECISIONS, PROGRESS, CRAFT_RULES, SYSTEM_REPORT
+├── scripts/
+│   ├── preflight-check.ts         # Worker purity, 3 MB Free-tier bundle check, drafts-only & migration gate
+│   └── install-local-poller.ps1   # Windows Scheduled Task installer for residential poller
 ├── src/
-│   ├── cli/                 # CLI entrypoints & argument parsing
-│   ├── core/                # Orchestrator, pipeline runner, cache, accuracy guards
-│   ├── modules/             # Isolated data collectors (Playwright, PSI, CrUX, DoH, etc.)
-│   ├── serp/                # Modular SERP adapter (Bright Data + Serper fallback + blocklist)
-│   ├── analysis/            # Sitemap/RSS freshness + Nav Page-Gap Diff
-│   ├── ai/                  # Gemini Flash structured JSON compiler + char-limit validator
-│   ├── pdf/                 # Print-locked HTML/CSS/SVG template + Playwright page.pdf()
-│   └── server/              # Phase 4: Minimal Hono localhost:3000 review-gate UI
-├── data/
-│   └── cache/               # Local JSON cache (48–72h TTL), gitignored
-├── output/                  # Generated PDF reports, gitignored
-├── .env.example
-├── .gitignore
-├── package.json
-└── tsconfig.json
+│   ├── adapters/
+│   │   ├── cloudflare/            # D1 repositories, R2ArtifactStore (with getStream), GH workflow dispatcher
+│   │   ├── local/                 # NodeSqliteDriver + LocalArtifactStore
+│   │   └── sqlite/                # Shared Worker-pure SQL driver, mappers & split repos (repos/*)
+│   ├── analysis/                  # Decision engine, page-gap diff, audit delta, solo-agency KPI engine
+│   ├── config/                    # Agency branding config loader/saver
+│   ├── constants/                 # Directory blocklist & shared ENTITY_SCHEMA_TYPES allowlist
+│   ├── core/                      # Hexagonal ports (`repositories.ts`) & hardened `lead-state-machine.ts`
+│   ├── lead-magnet/               # Interactive Fix Pack & dynamic `/r/:slug` microsite template
+│   ├── modules/                   # Isolated data collectors (Playwright recon, PSI, CrUX, DNS/DMARC, MDN, OPR, RDAP, UX/CRO, Visual Capture, Multi-Page Crawl, Social, Ads, Wayback, Contact Discovery)
+│   ├── orchestrator/              # Stage 1–4 pipeline & competitor benchmarking
+│   ├── outreach/                  # Unified 2-step outreach (`two-step-outreach.ts`), MIME PDF composer, Gmail OAuth/sync, pre-send gate, crypto vault
+│   ├── pdf/                       # Print-locked 2p Brief & 8p Dossier templates + Playwright renderer
+│   ├── runner/                    # Remote GitHub Actions executor (`execute-job.ts`) & local residential poller (`poll-local.ts`)
+│   ├── scoring/                   # V3 Health Score & local SA service-business ICP Fit scorer
+│   ├── server/
+│   │   ├── app.ts                 # Local Node Hono server
+│   │   ├── middleware/            # Operator HMAC auth + CSRF origin checks
+│   │   ├── routes/                # Split outreach routes (`routes/outreach/*`), OAuth, runner callbacks, microsite, unsub/pixel
+│   │   └── views/                 # Anti-slop SPA shell + split sheet modules (`views/sheet/*`)
+│   ├── shared/                    # Shared Worker-safe Zod API schemas (`api-schemas.ts`)
+│   ├── synthesis/                 # Evidence packer, guard-patterns, text-guard, copy-linter, dual-narrative-core, fallback & Gemini compilers
+│   ├── utils/                     # Pure-JS URL/SSRF validator, CSV parser, HMAC, secret redaction, Gemini client, edge-fetch
+│   └── worker/                    # Cloudflare Workers Free entrypoint (`index.ts`, `cron.ts`, `helpers.ts`, `d1-report-fallback.ts`, `routes/*`)
+├── tests/                         # Vitest unit, integration & Playwright E2E suite (isolated to :memory: / os.tmpdir())
+└── wrangler.jsonc                 # Cloudflare Workers Free config (D1, R2, */5 cron, observability)
 ```
+
+*(Note: Legacy collectors `tranco.ts` and `crt-subdomains.ts`, unused `svg-charts.ts`, 4-step `draft-scheduler.ts` and `default-sequences.ts`, and `papaparse` were removed during the V4 foundation rebuild.)*
 
 ## 2. Four-Stage Pipeline
 1. **Stage 1 — Prospect & SERP Recon:**

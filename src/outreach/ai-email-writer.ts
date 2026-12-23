@@ -1,5 +1,9 @@
 import { DEFAULT_PROMPTS, interpolatePrompt } from "../prompts/default-prompts.js";
 import { lintAndCleanClientCopy } from "../synthesis/client-copy-linter.js";
+import {
+  containsHallucinatedMetric,
+  containsInternalJargon,
+} from "../synthesis/guard-patterns.js";
 import { callGeminiJson, OutreachEmailPairSchema } from "../utils/gemini-client.js";
 
 export interface EmailWriterReportContext {
@@ -28,29 +32,6 @@ const CALL_PITCH_RE =
   /\b(?:short\s+call|quick\s+call|hop\s+on\s+a\s+call|book\s+a\s+call|schedule\s+a\s+call|15[-\s]?min(?:ute)?\s+call|30[-\s]?min(?:ute)?\s+call|calendar\s+link|zoom\s+call|discovery\s+call)\b/i;
 
 const URL_RE = /(?:https?:\/\/|www\.)\S+/i;
-
-const HALLUCINATED_METRIC_PATTERNS: RegExp[] = [
-  /\b\d[\d,]*\s+(monthly\s+)?(searches|visitors|clicks|backlinks)\b/i,
-  /[$R£€]\s*\d[\d,]*/i,
-  /\b\d+(?:\.\d+)?%\s+(?:more|increase|lift|boost|higher|conversion|traffic|leads|revenue)\b/i,
-];
-
-const INTERNAL_JARGON_PATTERNS: RegExp[] = [
-  /\bbrowserRecon\b/i,
-  /\bStage\s+[1-4]\b/i,
-  /\bPage-Gap\s+Diff\b/i,
-  /\bCrUX\s+404\b/i,
-  /\bOpen\s+PageRank\s+decimal\b/i,
-  /\bSERP\s+API\b/i,
-];
-
-function containsHallucinatedMetric(text: string): boolean {
-  return HALLUCINATED_METRIC_PATTERNS.some((re) => re.test(text));
-}
-
-function containsInternalJargon(text: string): boolean {
-  return INTERNAL_JARGON_PATTERNS.some((re) => re.test(text));
-}
 
 function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
@@ -91,29 +72,46 @@ export function buildDeterministicEmail1(input: {
   };
 }
 
-function buildDeterministicFollowUp(input: {
+export function buildDeterministicFollowUp(input: {
   domain: string;
   companyName: string;
   firstName: string | null;
   micrositeUrl: string;
   senderName: string;
+  topFinding?: string | null;
 }): GeneratedOutreachEmail {
   const greeting = input.firstName ? `Hi ${input.firstName},` : `Hi ${input.companyName} team,`;
+  const findingClause = input.topFinding?.trim()
+    ? ` covering ${input.topFinding.trim().toLowerCase()}`
+    : "";
+  const intro = lintAndCleanClientCopy(
+    `I put together an interactive breakdown page for ${input.domain}${findingClause} with your copy-paste quick-win fixes, competitor comparison, and the full report here:`,
+    { allowTrailingPeriod: true },
+  ).cleaned;
+  const outro = lintAndCleanClientCopy(
+    "If you'd like to walk through it together, you can also book a 30-minute slot right from that page.",
+    { allowTrailingPeriod: true },
+  ).cleaned;
+
   const body = [
     greeting,
     "",
     "Thanks for getting back to me.",
     "",
-    `I put together an interactive breakdown page for ${input.domain} with your copy-paste quick-win fixes, competitor comparison, and the full report here:`,
+    intro,
     input.micrositeUrl,
     "",
-    "If you'd like to walk through it together, you can also book a 30-minute slot right from that page.",
+    outro,
     "",
     `Best,\n${input.senderName}`,
   ].join("\n");
 
+  const subject = lintAndCleanClientCopy(`Re: ${input.domain} — full breakdown & quick-win fixes`, {
+    allowTrailingPeriod: false,
+  }).cleaned;
+
   return {
-    subject: `Re: ${input.domain} — full breakdown & quick-win fixes`,
+    subject,
     bodyText: body,
     usedAi: false,
   };
@@ -160,6 +158,7 @@ export async function generateOutreachEmailPair(input: {
           firstName: input.firstName,
           micrositeUrl: input.micrositeUrl,
           senderName: input.senderName,
+          topFinding,
         });
 
   const envApiKey =

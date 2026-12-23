@@ -56,10 +56,42 @@ export interface OutreachVariableContext {
 
 const IF_BLOCK_RE = /\{\{#if\s+([a-zA-Z0-9_]+)\s*\}\}([\s\S]*?)\{\{\/if\}\}/g;
 const TOKEN_RE = /\{\{\s*([a-zA-Z0-9_]+)(?:\s*\|\s*default\s*:\s*"([^"]*)")?\s*\}\}/g;
+const DIRECTIVE_SCAN_RE = /\{\{#if\s+[^}]*\}\}|\{\{\/if\}\}|\{\{\s*else\s*\}\}|\[\[|\]\]/g;
 
-function isPresent(val: unknown): boolean {
+function isPresent(val: unknown, varName?: string): boolean {
   if (val === null || val === undefined) return false;
+  if (varName === "missing_pages_count" && Number(val) === 0) return false;
   return String(val).trim().length > 0;
+}
+
+export function findTemplateSyntaxErrors(template: string): string[] {
+  const errors: string[] = [];
+  const stack: string[] = [];
+  const re = new RegExp(DIRECTIVE_SCAN_RE.source, "g");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(template)) !== null) {
+    const tok = m[0];
+    if (tok.startsWith("{{#if")) {
+      if (stack.length > 0) {
+        errors.push("Nested {{#if}} blocks are not supported");
+      }
+      stack.push(tok);
+    } else if (tok === "{{/if}}") {
+      if (stack.length === 0) {
+        errors.push("Unexpected {{/if}} without matching {{#if}}");
+      } else {
+        stack.pop();
+      }
+    } else if (tok.startsWith("{{") && tok.includes("else")) {
+      errors.push("{{else}} blocks are not supported in outreach templates");
+    } else if (tok === "[[" || tok === "]]") {
+      errors.push(`Unsupported bracket placeholder "${tok}" in template`);
+    }
+  }
+  if (stack.length > 0) {
+    errors.push("Unclosed {{#if}} block in template");
+  }
+  return Array.from(new Set(errors));
 }
 
 export function extractTemplateVariables(template: string): string[] {
@@ -94,7 +126,7 @@ export function renderMustacheTemplate(
       unknownVariables.add(varName);
       return "";
     }
-    return isPresent(ctxMap[varName]) ? inner : "";
+    return isPresent(ctxMap[varName], varName) ? inner : "";
   });
 
   // 2. Replace {{var}} and {{var | default:"..."}}
@@ -106,7 +138,7 @@ export function renderMustacheTemplate(
         return "";
       }
       const raw = ctxMap[varName];
-      if (isPresent(raw)) {
+      if (isPresent(raw, varName)) {
         return String(raw).trim();
       }
       if (defaultVal !== undefined) {

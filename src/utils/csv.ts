@@ -48,7 +48,19 @@ const CONTACT_TITLE_HEADERS = ["contact_title", "title", "role"];
 const VERTICAL_HEADERS = ["industry_vertical", "vertical", "industry"];
 const SOURCE_URL_HEADERS = ["source_url"];
 
-const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SIMPLE_EMAIL_RE =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+
+function sanitizeCsvCell(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  // Neutralize leading spreadsheet formula injection characters
+  if (/^[=+\-@\t\r]/.test(trimmed)) {
+    return trimmed.replace(/^[=+\-@\t\r]+/, "").trim() || undefined;
+  }
+  return trimmed;
+}
 
 /**
  * Pure-JS RFC 4180 CSV tokenizer supporting BOM stripping, quoted fields,
@@ -216,10 +228,14 @@ export function parseLeadsCsv(
       break;
     }
 
-    const rawEmail = cell(cols, cemailIdx)?.toLowerCase();
+    const positionalFourth = !hasHeader ? cell(cols, 3) : undefined;
+    const rawEmail =
+      (cell(cols, cemailIdx) ??
+        (positionalFourth && positionalFourth.includes("@") ? positionalFourth : undefined))
+        ?.toLowerCase();
     let contactEmail: string | undefined;
     if (rawEmail) {
-      if (SIMPLE_EMAIL_RE.test(rawEmail)) {
+      if (!/^[=+\-@\t\r]/.test(rawEmail) && SIMPLE_EMAIL_RE.test(rawEmail)) {
         contactEmail = rawEmail;
       } else {
         invalidRows.push({
@@ -230,14 +246,18 @@ export function parseLeadsCsv(
       }
     }
 
-    const keyword = cell(cols, kwIdx);
-    const city = cell(cols, cityIdx);
-    const country = cell(cols, countryIdx)?.toLowerCase() ?? defaultCountry;
-    const businessScope = parseBusinessScope(cell(cols, scopeIdx));
-    const companyName = cell(cols, compIdx);
-    const contactName = cell(cols, cnameIdx);
-    const contactTitle = cell(cols, ctitleIdx);
-    const industryVertical = cell(cols, vertIdx);
+    const keyword = sanitizeCsvCell(cell(cols, kwIdx));
+    const city = sanitizeCsvCell(cell(cols, cityIdx));
+    const country = sanitizeCsvCell(cell(cols, countryIdx))?.toLowerCase() ?? defaultCountry;
+    const scopeRaw =
+      !hasHeader && positionalFourth && positionalFourth.includes("@")
+        ? undefined
+        : cell(cols, scopeIdx);
+    const businessScope = parseBusinessScope(scopeRaw);
+    const companyName = sanitizeCsvCell(cell(cols, compIdx));
+    const contactName = sanitizeCsvCell(cell(cols, cnameIdx));
+    const contactTitle = sanitizeCsvCell(cell(cols, ctitleIdx));
+    const industryVertical = sanitizeCsvCell(cell(cols, vertIdx));
     const sourceUrl = cell(cols, srcIdx);
 
     rows.push({

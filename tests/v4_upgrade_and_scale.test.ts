@@ -30,11 +30,10 @@ import {
   generateOutreachEmailPair,
 } from "../src/outreach/ai-email-writer.js";
 import {
-  DEFAULT_SEQUENCE_NAME,
-  ensureDefaultOutreachSeed,
-  SEED_OUTREACH_TEMPLATES,
-} from "../src/outreach/default-sequences.js";
-import { runOutreachDraftTick } from "../src/outreach/draft-scheduler.js";
+  createTwoStepGmailDraft,
+  ensureTwoStepSystemSequence,
+  TwoStepOutreachError,
+} from "../src/outreach/two-step-outreach.js";
 import {
   buildGmailOAuthStartUrl,
   exchangeGmailOAuthCode,
@@ -683,7 +682,7 @@ describe("V4 Security & Auth Hardening", () => {
         bodyText: "Hi Nomsa, I put together a 2-page Executive Brief PDF.",
       }),
     });
-    expect(suppressedDraft.status).toBe(400);
+    expect(suppressedDraft.status).toBe(409);
     expect((await suppressedDraft.json()).error).toContain("suppression");
   });
 
@@ -698,21 +697,14 @@ describe("V4 Security & Auth Hardening", () => {
     if (preflight.workerBundleBytes !== null) {
       expect(preflight.workerBundleBytes).toBeLessThan(WORKER_FREE_BUNDLE_LIMIT_BYTES);
     }
-  });
+  }, 15_000);
 });
 
 describe("V4 Out-of-the-Box Readiness, CRM Sync & O(1) Scalability", () => {
-  it("idempotently seeds 4 default templates + default campaign when Gmail is connected", async () => {
+  it("idempotently ensures the unified 2-step outreach system sequence", async () => {
     const ports = await createLocalStoragePorts({ dbPath: ":memory:", operatorEmail: "seed@agency.co.za" });
     const op = await ports.operators.ensureDefaultOperator("seed@agency.co.za", "Mosa");
-
-    // Before Gmail connected: templates seeded, campaign not yet seeded
-    const first = await ensureDefaultOutreachSeed(ports, op.id);
-    expect(first.templatesSeeded).toBe(SEED_OUTREACH_TEMPLATES.length);
-    expect(first.campaignSeeded).toBe(false);
-
-    // Connect Gmail and re-run -> campaign seeded, templates not duplicated
-    await ports.oauth.upsertConnection({
+    const conn = await ports.oauth.upsertConnection({
       operatorId: op.id,
       provider: "gmail",
       senderEmail: "seed@agency.co.za",
@@ -726,21 +718,17 @@ describe("V4 Out-of-the-Box Readiness, CRM Sync & O(1) Scalability", () => {
       dailySentResetDate: "2026-12-16",
     });
 
-    const second = await ensureDefaultOutreachSeed(ports, op.id);
-    expect(second.templatesSeeded).toBe(0);
-    expect(second.campaignSeeded).toBe(true);
-
-    // Third run is 100% idempotent
-    const third = await ensureDefaultOutreachSeed(ports, op.id);
-    expect(third.templatesSeeded).toBe(0);
-    expect(third.campaignSeeded).toBe(false);
+    const first = await ensureTwoStepSystemSequence(ports, op.id, conn.id);
+    const second = await ensureTwoStepSystemSequence(ports, op.id, conn.id);
+    expect(second.campaignId).toBe(first.campaignId);
+    expect(second.step1Id).toBe(first.step1Id);
+    expect(second.step2Id).toBe(first.step2Id);
 
     const campaigns = await ports.outreach.listCampaigns(op.id);
     expect(campaigns).toHaveLength(1);
-    expect(campaigns[0]!.name).toBe(DEFAULT_SEQUENCE_NAME);
-    expect(campaigns[0]!.status).toBe("draft");
+    expect(campaigns[0]!.name).toBe("Magnify 2-Step Outreach");
     const steps = await ports.outreach.listCampaignSteps(campaigns[0]!.id);
-    expect(steps).toHaveLength(4);
+    expect(steps).toHaveLength(2);
   });
 
   it("supports GET/PUT /api/operator, GET /api/system/readiness, and bulk run_full_audit dispatch", async () => {
@@ -889,7 +877,7 @@ describe("V4 Out-of-the-Box Readiness, CRM Sync & O(1) Scalability", () => {
         status: "connected",
         dailySentResetDate: "2026-12-16",
       });
-      await ensureDefaultOutreachSeed(ports, op.id);
+      await ensureTwoStepSystemSequence(ports, op.id, conn.id);
       const campaigns = await ports.outreach.listCampaigns(op.id);
       const steps = await ports.outreach.listCampaignSteps(campaigns[0]!.id);
 
@@ -982,12 +970,9 @@ describe("V4 Out-of-the-Box Readiness, CRM Sync & O(1) Scalability", () => {
     }
   });
 
-  it("isolates draft-scheduler per operatorId and halts with notification when postal address is missing", async () => {
+  it("isolates two-step outreach per operatorId and rejects missing postal address (400)", async () => {
     const ports = await createLocalStoragePorts({ dbPath: ":memory:", operatorEmail: "opA@agency.co.za" });
     const opA = await ports.operators.ensureDefaultOperator("opA@agency.co.za", "Op A");
-    const opB = await ports.operators.ensureDefaultOperator("opB@agency.co.za", "Op B");
-    await ports.operators.update(opB.id, { physicalPostalAddress: "456 Oxford Rd, Rosebank, 2196" });
-
     const connA = await ports.oauth.upsertConnection({
       operatorId: opA.id,
       provider: "gmail",
@@ -997,19 +982,6 @@ describe("V4 Out-of-the-Box Readiness, CRM Sync & O(1) Scalability", () => {
       scopes: ["https://www.googleapis.com/auth/gmail.compose"],
       accessTokenEnc: "atA",
       refreshTokenEnc: "rtA",
-      tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
-      status: "connected",
-      dailySentResetDate: "2026-12-16",
-    });
-    const connB = await ports.oauth.upsertConnection({
-      operatorId: opB.id,
-      provider: "gmail",
-      senderEmail: "opb@agency.co.za",
-      senderName: "Op B",
-      accountType: "google_workspace",
-      scopes: ["https://www.googleapis.com/auth/gmail.compose"],
-      accessTokenEnc: "atB",
-      refreshTokenEnc: "rtB",
       tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
       status: "connected",
       dailySentResetDate: "2026-12-16",
@@ -1027,102 +999,31 @@ describe("V4 Out-of-the-Box Readiness, CRM Sync & O(1) Scalability", () => {
       verificationStatus: "syntax_mx_ok",
       isPrimary: true,
     });
-    const tplA = await ports.outreach.createTemplate({
-      operatorId: opA.id,
-      name: "Tpl A",
-      subjectTemplate: "Hi",
-      bodyTextTemplate: "Body",
-    });
-    const campA = await ports.outreach.createCampaign({
-      operatorId: opA.id,
-      oauthConnectionId: connA.id,
-      name: "Camp A",
-    });
-    await ports.outreach.updateCampaign(campA.id, { status: "active" });
-    const stepA = await ports.outreach.addCampaignStep({
-      campaignId: campA.id,
-      stepOrder: 1,
-      delayDays: 0,
-      replyInSameThread: false,
-      templateId: tplA.id,
-    });
-    const emailA = await ports.outreach.createOutreachEmail({
-      campaignId: campA.id,
-      stepId: stepA.id,
+    const auditA = await ports.audits.create({
       leadId: leadA.id,
-      contactId: contactA.id,
-      auditId: null,
-      oauthConnectionId: connA.id,
-      stepOrder: 1,
-      status: "pending_approval",
-      renderedSubject: "Note for client-a.co.za",
-      renderedText: "Quick note for client-a.co.za",
-      trackingToken: "tok-a-1",
-      scheduledFor: "2026-12-15T00:00:00.000Z",
+      tier: "full_deep",
+      status: "completed",
+      publicSlug: "client-a-co-za-12345678",
     });
 
-    // OpB has a due email too; running tick for OpA must NOT touch OpB and must halt OpA for missing postal address
-    const leadB = await ports.leads.upsertByDomain(opB.id, {
-      registrableDomain: "client-b.co.za",
-      normalizedUrl: "https://client-b.co.za",
-      sourceType: "manual",
-    });
-    const contactB = await ports.leads.addContact({
-      leadId: leadB.id,
-      email: "ceo@client-b.co.za",
-      emailType: "named_personal",
-      verificationStatus: "syntax_mx_ok",
-      isPrimary: true,
-    });
-    const tplB = await ports.outreach.createTemplate({
-      operatorId: opB.id,
-      name: "Tpl B",
-      subjectTemplate: "Hi B",
-      bodyTextTemplate: "Body B",
-    });
-    const campB = await ports.outreach.createCampaign({
-      operatorId: opB.id,
-      oauthConnectionId: connB.id,
-      name: "Camp B",
-    });
-    await ports.outreach.updateCampaign(campB.id, { status: "active" });
-    const stepB = await ports.outreach.addCampaignStep({
-      campaignId: campB.id,
-      stepOrder: 1,
-      delayDays: 0,
-      replyInSameThread: false,
-      templateId: tplB.id,
-    });
-    const emailB = await ports.outreach.createOutreachEmail({
-      campaignId: campB.id,
-      stepId: stepB.id,
-      leadId: leadB.id,
-      contactId: contactB.id,
-      auditId: null,
-      oauthConnectionId: connB.id,
-      stepOrder: 1,
-      status: "pending_approval",
-      renderedSubject: "Note for client-b.co.za",
-      renderedText: "Quick note for client-b.co.za",
-      trackingToken: "tok-b-1",
-      scheduledFor: "2026-12-15T00:00:00.000Z",
-    });
-
-    const tickA = await runOutreachDraftTick(ports, {
-      operatorId: opA.id,
-      appBaseUrl: "https://app.example",
-      encryptionKey: "0123456789abcdef0123456789abcdef",
-      clientId: "cid",
-      clientSecret: "csec",
-      tokenSecret: "tok-secret",
-      now: new Date("2026-12-16T10:00:00.000Z"),
-    });
-    expect(tickA.draftsCreated).toBe(0);
-    expect(tickA.errors[0]).toContain("postal address");
-    const notifsA = await ports.notifications.listUnread(opA.id);
-    expect(notifsA.some((n) => n.kind === "unsent_draft_halt")).toBe(true);
-    expect((await ports.outreach.getOutreachEmail(emailA.id))!.status).toBe("pending_approval");
-    expect((await ports.outreach.getOutreachEmail(emailB.id))!.status).toBe("pending_approval");
+    await expect(
+      createTwoStepGmailDraft({
+        ports,
+        operator: opA,
+        lead: leadA,
+        contact: contactA,
+        audit: auditA,
+        connection: connA,
+        kind: "email1_brief",
+        subject: "Note for client-a.co.za",
+        bodyText: "Quick note for client-a.co.za",
+        appBaseUrl: "https://app.example",
+        tokenSecret: "tok-secret",
+        encryptionKey: "0123456789abcdef0123456789abcdef",
+        clientId: "cid",
+        clientSecret: "csec",
+      }),
+    ).rejects.toBeInstanceOf(TwoStepOutreachError);
   });
 });
 

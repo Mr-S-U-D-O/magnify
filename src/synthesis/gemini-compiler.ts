@@ -2,13 +2,10 @@ import { DEFAULT_PROMPTS } from "../prompts/default-prompts.js";
 import { loadPromptFile } from "../prompts/prompt-loader.js";
 import { callGeminiJson } from "../utils/gemini-client.js";
 import { recordApiUsage } from "../utils/usage-tracker.js";
-import { buildDeterministicDualNarrative, buildDeterministicNarrative } from "./fallback-compiler.js";
+import { compileDualReportCore } from "./dual-narrative-core.js";
+import { buildDeterministicNarrative } from "./fallback-compiler.js";
+import { applyTextGuardAndAntiHallucination } from "./text-guard.js";
 import {
-  applyDualTextGuardAndAntiHallucination,
-  applyTextGuardAndAntiHallucination,
-} from "./text-guard.js";
-import {
-  ClientDualNarrativeSchema,
   CompiledReportNarrativeSchema,
   type ClientDualNarrative,
   type CompiledReportNarrative,
@@ -100,62 +97,16 @@ export async function compileDualReportNarrative(
   bundle: VerifiedEvidenceBundle,
   options: CompileNarrativeOptions = {},
 ): Promise<{ narrative: ClientDualNarrative; warnings: string[] }> {
-  const fallback = buildDeterministicDualNarrative(bundle);
-  if (options.noAi) {
-    return {
-      narrative: fallback,
-      warnings: ["Dual AI synthesis skipped (--no-ai); used deterministic client-facing fallback."],
-    };
-  }
-
-  const apiKey = resolveApiKey(options.apiKey);
-  if (!apiKey) {
-    return {
-      narrative: fallback,
-      warnings: ["GEMINI_API_KEY unset; used deterministic client-facing fallback."],
-    };
-  }
-
   const systemInstruction =
     loadPromptFile("04-client-dual-narrative.txt") ??
     DEFAULT_PROMPTS["04-client-dual-narrative.txt"];
 
-  const res = await callGeminiJson({
-    apiKey,
+  return compileDualReportCore(bundle, {
+    noAi: options.noAi,
+    apiKey: resolveApiKey(options.apiKey),
     model: options.model,
     systemInstruction,
-    prompt: `Compile the client-facing Dual Narrative (2-page Brief + 8-page Dossier) from this verified telemetry JSON:\n${JSON.stringify(bundle)}`,
-    schema: ClientDualNarrativeSchema,
-    temperature: 0.2,
-    timeoutMs: TIMEOUT_MS,
     fetchFn: options.fetchFn,
     onUsage: options.onUsage ?? (() => recordApiUsage("geminiCalls", 1).then(() => undefined)),
   });
-
-  if (!res.ok) {
-    return {
-      narrative: fallback,
-      warnings: [`Gemini dual fallback triggered: ${res.error}`],
-    };
-  }
-
-  const normalizeCard = (c: (typeof res.data.brief.topThreeFixes)[number]) => ({
-    ...c,
-    copyPasteSnippet: c.copyPasteSnippet ?? undefined,
-  });
-
-  const candidate: ClientDualNarrative = {
-    source: "gemini",
-    modelUsed: res.model,
-    brief: {
-      ...res.data.brief,
-      topThreeFixes: res.data.brief.topThreeFixes.map(normalizeCard),
-    },
-    dossier: {
-      ...res.data.dossier,
-      roadmapFixes: res.data.dossier.roadmapFixes.map(normalizeCard),
-    },
-  };
-
-  return applyDualTextGuardAndAntiHallucination(candidate, fallback);
 }

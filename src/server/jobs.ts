@@ -81,12 +81,6 @@ export function getJob(jobId: string): AuditJobState | null {
   return jobs.get(jobId) ?? null;
 }
 
-export function listJobs(batchId?: string): AuditJobState[] {
-  const all = Array.from(jobs.values());
-  if (batchId) return all.filter((j) => j.batchId === batchId);
-  return all.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-}
-
 export function subscribeToJob(jobId: string, fn: JobSubscriber): () => void {
   let set = subscribers.get(jobId);
   if (!set) {

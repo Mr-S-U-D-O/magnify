@@ -112,9 +112,7 @@ export async function callGeminiJson<T>(
     generationConfig: {
       temperature: options.temperature ?? 0.2,
       responseMimeType: "application/json",
-      ...(options.maxOutputTokens !== undefined
-        ? { maxOutputTokens: options.maxOutputTokens }
-        : {}),
+      maxOutputTokens: options.maxOutputTokens ?? 4096,
     },
   };
 
@@ -162,6 +160,10 @@ export async function callGeminiJson<T>(
       const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!rawText) {
         lastError = "Gemini response contained no text";
+        if (attempt < retryDelays.length) {
+          await sleep(retryDelays[attempt]!);
+          continue;
+        }
         break;
       }
 
@@ -173,6 +175,10 @@ export async function callGeminiJson<T>(
         lastError = `Gemini JSON failed schema validation: ${
           validated.error.issues[0]?.message ?? "invalid"
         }`;
+        if (attempt < retryDelays.length) {
+          await sleep(retryDelays[attempt]!);
+          continue;
+        }
         break;
       }
 

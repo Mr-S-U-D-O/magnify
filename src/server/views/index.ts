@@ -79,12 +79,41 @@ const CLIENT_CORE_JS = `
       .replace(/'/g, '&#39;');
   }
 
-  function showToast(msg) {
+  function showToast(msg, action) {
     const el = $('toast');
-    el.textContent = msg;
+    if (!el) return;
+    el.innerHTML = '';
+    const span = document.createElement('span');
+    span.textContent = msg;
+    el.appendChild(span);
+    if (action && action.label && action.href) {
+      const a = document.createElement('a');
+      a.href = action.href;
+      a.className = 'toast-action';
+      a.textContent = action.label;
+      a.addEventListener('click', () => { el.hidden = true; });
+      el.appendChild(a);
+    }
     el.hidden = false;
     clearTimeout(showToast._t);
-    showToast._t = setTimeout(() => { el.hidden = true; }, 3500);
+    showToast._t = setTimeout(() => { el.hidden = true; }, action ? 6000 : 3500);
+  }
+
+  let sessionExpiredShown = false;
+  async function apiFetch(url, init) {
+    const res = await fetch(url, init);
+    if (res.status === 401) {
+      const body = await res.clone().json().catch(() => ({}));
+      if (body && body.reauthRequired) {
+        showToast('Gmail connection expired — reconnect in Settings', { label: 'Open Settings', href: '#/settings' });
+      } else if (!sessionExpiredShown) {
+        sessionExpiredShown = true;
+        const banner = $('session-expired-banner');
+        if (banner) banner.hidden = false;
+        if (typeof stopAllJobWatchers === 'function') stopAllJobWatchers();
+      }
+    }
+    return res;
   }
 
   function scoreClass(s) {
@@ -101,12 +130,28 @@ const CLIENT_CORE_JS = `
   if (localStorage.getItem('magnify_sidebar_collapsed') === '1') {
     document.body.classList.add('sidebar-collapsed');
   }
+  function syncSidebarToggleAria() {
+    const btn = $('btn-toggle-sidebar');
+    if (!btn) return;
+    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 960;
+    const expanded = isMobile
+      ? document.body.classList.contains('sidebar-open')
+      : !document.body.classList.contains('sidebar-collapsed');
+    btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  }
+  syncSidebarToggleAria();
   $('btn-toggle-sidebar').addEventListener('click', () => {
-    document.body.classList.toggle('sidebar-collapsed');
-    localStorage.setItem(
-      'magnify_sidebar_collapsed',
-      document.body.classList.contains('sidebar-collapsed') ? '1' : '0'
-    );
+    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 960;
+    if (isMobile) {
+      document.body.classList.toggle('sidebar-open');
+    } else {
+      document.body.classList.toggle('sidebar-collapsed');
+      localStorage.setItem(
+        'magnify_sidebar_collapsed',
+        document.body.classList.contains('sidebar-collapsed') ? '1' : '0'
+      );
+    }
+    syncSidebarToggleAria();
   });
 
   function askDeleteAudit(id) {
@@ -119,7 +164,7 @@ const CLIENT_CORE_JS = `
     if (!pendingDeleteId) return;
     const id = pendingDeleteId;
     $('dlg-delete').close();
-    const res = await fetch('/api/audits/' + encodeURIComponent(id), { method: 'DELETE' });
+    const res = await apiFetch('/api/audits/' + encodeURIComponent(id), { method: 'DELETE' });
     if (res.ok) {
       showToast('Deleted audit: ' + id);
       await refreshSidebarAndStatus();
@@ -128,12 +173,25 @@ const CLIENT_CORE_JS = `
       } else {
         route();
       }
-    } else {
+    } else if (res.status !== 401) {
       showToast('Failed to delete audit');
     }
   });
 
-  function closeFullscreen() { $('fullscreen-overlay').hidden = true; }
+  let fsReturnFocusEl = null;
+  function openFullscreenOverlay(openerEl) {
+    fsReturnFocusEl = openerEl || document.activeElement;
+    $('fullscreen-overlay').hidden = false;
+    const closeBtn = $('btn-fs-close');
+    if (closeBtn) closeBtn.focus();
+  }
+  function closeFullscreen() {
+    $('fullscreen-overlay').hidden = true;
+    if (fsReturnFocusEl && typeof fsReturnFocusEl.focus === 'function') {
+      fsReturnFocusEl.focus();
+    }
+    fsReturnFocusEl = null;
+  }
   $('btn-fs-close').addEventListener('click', closeFullscreen);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !$('fullscreen-overlay').hidden) closeFullscreen();
@@ -141,13 +199,19 @@ const CLIENT_CORE_JS = `
 
   async function refreshSidebarAndStatus() {
     const [aRes, sRes, nRes] = await Promise.all([
-      fetch('/api/audits'),
-      fetch('/api/system/status'),
-      fetch('/api/notifications').catch(() => null),
+      apiFetch('/api/audits'),
+      apiFetch('/api/system/status'),
+      apiFetch('/api/notifications').catch(() => null),
     ]);
+    if (!aRes.ok || !sRes.ok) return;
     const aJson = await aRes.json();
     auditsCache = aJson.audits || [];
     systemStatus = await sRes.json();
+
+    const logoutFrm = $('frm-sidebar-logout');
+    if (logoutFrm) {
+      logoutFrm.hidden = systemStatus.runtime !== 'cloudflare_worker';
+    }
 
     if (nRes && nRes.ok) {
       const nJson = await nRes.json();

@@ -581,8 +581,8 @@ export async function syncCompletedAuditToPorts(
     });
     audit = (await ports.audits.getById(existingAudit.id))!;
   } else {
-    const bySlug = await ports.audits.getBySlug(domain);
-    const publicSlug = bySlug ? `${domain}-${newToken(4)}` : domain;
+    const slugBase = domain.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "audit";
+    const publicSlug = `${slugBase}-${newToken(8)}`;
     audit = await ports.audits.create({
       leadId: lead.id,
       tier: "full_deep",

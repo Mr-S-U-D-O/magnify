@@ -27,6 +27,8 @@ export interface R2BucketLike {
     options?: { httpMetadata?: { contentType?: string } },
   ): Promise<unknown>;
   get(key: string): Promise<{
+    body?: ReadableStream;
+    size?: number;
     arrayBuffer(): Promise<ArrayBuffer>;
     httpMetadata?: { contentType?: string };
   } | null>;
@@ -92,6 +94,18 @@ export class R2ArtifactStore implements ArtifactStore {
     return {
       data: new Uint8Array(buf),
       contentType: obj.httpMetadata?.contentType,
+    };
+  }
+
+  async getStream(
+    key: string,
+  ): Promise<{ body: ReadableStream; contentType?: string; size?: number } | null> {
+    const obj = await this.bucket.get(key);
+    if (!obj || !obj.body) return null;
+    return {
+      body: obj.body,
+      contentType: obj.httpMetadata?.contentType,
+      size: obj.size,
     };
   }
 

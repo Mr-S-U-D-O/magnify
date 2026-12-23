@@ -166,8 +166,14 @@ export const DASHBOARD_AUDIT_TABS_JS = `
                   '</tr>').join('') +
                 '</tbody></table></div>'
               : '<p style="color:var(--text-secondary);font-size:13px">No competitors recorded for this audit.</p>') +
+            (compCount === 0
+              ? '<div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+                  '<input class="input" id="inp-add-competitor" placeholder="Add competitor domain (e.g. rival.co.za)" style="max-width:280px" />' +
+                  '<button type="button" class="btn btn-sm btn-primary" id="btn-add-competitor">Add competitor</button>' +
+                '</div>'
+              : '') +
             (backups.length
-              ? '<div style="margin-top:10px;font-size:12.5px;color:var(--text-secondary)">Backup candidates: ' + backups.map((b) => '<span class="mono">' + esc(b.domain) + '</span>').join(', ') + '</div>'
+              ? '<div style="margin-top:10px;font-size:12.5px;color:var(--text-secondary);display:flex;gap:6px;flex-wrap:wrap;align-items:center">Backup candidates: ' + backups.map((b) => '<button type="button" class="var-pill mono" data-add-comp-cand="' + esc(b.domain) + '">' + esc(b.domain) + '</button>').join(' ') + '</div>'
               : '') +
           '</div>' +
         '</details>' +
@@ -195,7 +201,7 @@ export const DASHBOARD_AUDIT_TABS_JS = `
         (activeMicrositeView === 'pdf'
           ? '<div class="proof-desk"><iframe id="proof-iframe" class="proof-iframe" src="' + dossierPreviewUrl + '" title="8-Page Dossier PDF Layout"></iframe></div>'
           : (isLive
-              ? '<div class="microsite-frame-wrap"><iframe id="microsite-iframe" class="microsite-iframe" src="' + micrositePath + '?t=' + Date.now() + '" title="Live Microsite 8-Page Breakdown"></iframe></div>'
+              ? '<div class="microsite-frame-wrap"><iframe id="microsite-iframe" class="microsite-iframe" src="' + micrositePath + '?preview=1&t=' + Date.now() + '" title="Live Microsite 8-Page Breakdown"></iframe></div>'
               : '<div class="card" style="text-align:center;padding:36px 24px">' +
                   '<p style="font-size:14px;color:var(--text-secondary);margin-bottom:12px">This microsite is currently unpublished (returns 404 to visitors).</p>' +
                   '<button type="button" class="btn btn-primary btn-sm" id="btn-publish-inline">Publish /r/' + esc(slug) + '</button>' +
@@ -253,7 +259,7 @@ export const DASHBOARD_AUDIT_TABS_JS = `
       '<details class="card ws-collapse" open>' +
         '<summary>6-pillar scorecard &amp; prioritized opportunities (' + opps.length + ')</summary>' +
         '<div class="ws-collapse-body">' +
-          '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 24px;margin-bottom:20px">' +
+          '<div class="audit-grid-2col" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 24px;margin-bottom:20px">' +
             pillars.map((p) => {
               const sc = p.score;
               const col = sc == null ? 'var(--text-muted)' : (sc >= 75 ? 'var(--pass-fg)' : (sc >= 50 ? 'var(--warn-fg)' : 'var(--fail-fg)'));
@@ -296,13 +302,13 @@ export const DASHBOARD_AUDIT_TABS_JS = `
             '</div>' +
           '</div>' +
           (vis
-            ? '<div style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start;margin-bottom:16px">' +
-                '<div class="screenshot-frame" data-zoom-src="' + deskSrc + '" data-zoom-title="Desktop (1440x900)">' +
-                  '<img src="' + deskSrc + '" alt="Desktop capture" />' +
+            ? '<div class="audit-grid-2col" style="display:grid;grid-template-columns:2fr 1fr;gap:16px;align-items:start;margin-bottom:16px">' +
+                '<div class="screenshot-frame" role="button" tabindex="0" data-zoom-src="' + deskSrc + '" data-zoom-title="Desktop (1440x900)">' +
+                  '<img src="' + deskSrc + '" data-fallback-src="/api/audits/' + encId + '/assets/desktop-hero.jpg" onerror="if(!this.dataset.triedFallback && this.dataset.fallbackSrc && this.src.indexOf(this.dataset.fallbackSrc)===-1){this.dataset.triedFallback=1;this.src=this.dataset.fallbackSrc;}else{this.style.display=\\'none\\';if(this.nextElementSibling)this.nextElementSibling.textContent=\\'Screenshot unavailable\\';}" alt="Desktop capture" />' +
                   '<div style="padding:8px 12px;font-size:12px;color:var(--text-secondary);border-top:1px solid var(--border)">Desktop 1440x900 (click to zoom)</div>' +
                 '</div>' +
-                '<div class="screenshot-frame" data-zoom-src="' + mobSrc + '" data-zoom-title="Mobile (390x844)">' +
-                  '<img src="' + mobSrc + '" alt="Mobile capture" />' +
+                '<div class="screenshot-frame" role="button" tabindex="0" data-zoom-src="' + mobSrc + '" data-zoom-title="Mobile (390x844)">' +
+                  '<img src="' + mobSrc + '" data-fallback-src="/api/audits/' + encId + '/assets/mobile-hero.jpg" onerror="if(!this.dataset.triedFallback && this.dataset.fallbackSrc && this.src.indexOf(this.dataset.fallbackSrc)===-1){this.dataset.triedFallback=1;this.src=this.dataset.fallbackSrc;}else{this.style.display=\\'none\\';if(this.nextElementSibling)this.nextElementSibling.textContent=\\'Screenshot unavailable\\';}" alt="Mobile capture" />' +
                   '<div style="padding:8px 12px;font-size:12px;color:var(--text-secondary);border-top:1px solid var(--border)">Mobile 390x844 (click to zoom)</div>' +
                 '</div>' +
               '</div>'
@@ -360,7 +366,7 @@ export const DASHBOARD_AUDIT_TABS_JS = `
               '<div style="font-size:13.5px;font-weight:600;margin-bottom:6px">Brand &amp; archive</div>' +
               '<div style="font-size:13px;color:var(--text-secondary);display:grid;gap:4px">' +
                 '<div><strong>CMS / Stack:</strong> ' + esc((mods.browserRecon && mods.browserRecon.data && mods.browserRecon.data.cmsAndStack.join(', ')) || 'Custom / Unknown') + '</div>' +
-                '<div><strong>GBP:</strong> ' + (brRep && brRep.prospectGbp && brRep.prospectGbp.found ? esc(brRep.prospectGbp.rating || 'N/A') + '★ (' + esc(brRep.prospectGbp.reviewCount || 0) + ' reviews)' : 'Not surfaced') + '</div>' +
+                '<div><strong>GBP:</strong> ' + (brRep && brRep.prospectGbp && brRep.prospectGbp.found ? esc(brRep.prospectGbp.rating || 'N/A') + ' rating (' + esc(brRep.prospectGbp.reviewCount || 0) + ' reviews)' : 'Not surfaced') + '</div>' +
                 '<div><strong>First archived:</strong> ' + esc((wb && wb.firstArchivedYear) || 'N/A') + ' · <strong>Sitemap updated:</strong> ' + esc(sm && sm.daysSinceLastUpdate != null ? sm.daysSinceLastUpdate + 'd ago' : 'Unknown') + '</div>' +
                 (bp && bp.brandColors && bp.brandColors.length ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">' + bp.brandColors.filter((hex) => isValidHexColor(hex)).map((hex) => { const safeHex = String(hex).trim(); return '<span class="swatch-pill"><span class="swatch-dot" style="background:' + safeHex + '"></span>' + esc(safeHex) + '</span>'; }).join('') + '</div>' : '') +
               '</div>' +

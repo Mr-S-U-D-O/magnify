@@ -133,10 +133,36 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
   const rdap = m.rdap.status === "ok" ? m.rdap.data : null;
   const crt = m.crtSubdomains?.status === "ok" ? m.crtSubdomains.data : null;
 
-  const missingSecurityHeaders: string[] = [];
+  const missingSecurityHeaders = new Set<string>();
   if (br) {
-    if (!br.headers.strictTransportSecurity) missingSecurityHeaders.push("Strict-Transport-Security");
-    if (!br.headers.contentSecurityPolicy) missingSecurityHeaders.push("Content-Security-Policy");
+    if (!br.headers.strictTransportSecurity) missingSecurityHeaders.add("Strict-Transport-Security");
+    if (!br.headers.contentSecurityPolicy) missingSecurityHeaders.add("Content-Security-Policy");
+  }
+  if (mdn?.failedHeaders) {
+    for (const h of mdn.failedHeaders) missingSecurityHeaders.add(h);
+  }
+
+  if (report.stage2.brandReputation && report.stage2.brandReputation.status !== "ok") {
+    unavailableSignals.push({
+      source: "brandReputation",
+      status: report.stage2.brandReputation.status,
+      label: friendlyLabel(
+        "brandReputation",
+        report.stage2.brandReputation.status,
+        report.stage2.brandReputation.reason,
+      ),
+    });
+  }
+  if (report.stage3.pageGapDiff && report.stage3.pageGapDiff.status !== "ok") {
+    unavailableSignals.push({
+      source: "pageGapDiff",
+      status: report.stage3.pageGapDiff.status,
+      label: friendlyLabel(
+        "pageGapDiff",
+        report.stage3.pageGapDiff.status,
+        "Insufficient competitor page-gap data",
+      ),
+    });
   }
 
   const blockedAiBots: string[] = [];
@@ -186,7 +212,7 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
       securityAndEmail: {
         mdnGrade: mdn?.grade ?? null,
         mdnFailedTests: mdn?.testsFailed ?? null,
-        missingSecurityHeaders,
+        missingSecurityHeaders: Array.from(missingSecurityHeaders),
         emailHost: dns?.emailHost ?? null,
         spfStatus: dns?.spfStatus ?? null,
         dmarcStatus: dns?.dmarcStatus ?? null,
@@ -274,9 +300,45 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
 
       return {
         clientDisplayName,
-        ...(ux ? { brandProfile: ux.brandProfile, croAudit: ux.croAudit, accessibilityViolations: ux.accessibility.totalViolations } : {}),
+        ...(ux
+          ? {
+              brandProfile: ux.brandProfile,
+              croAudit: ux.croAudit,
+              accessibilityViolations: ux.accessibility.totalViolations,
+              accessibilityDetail: {
+                criticalCount: ux.accessibility.criticalCount,
+                seriousCount: ux.accessibility.seriousCount,
+                topViolations: ux.accessibility.topViolations.slice(0, 3).map((v) => ({
+                  id: v.id,
+                  impact: v.impact,
+                  help: v.help.slice(0, 120),
+                })),
+              },
+            }
+          : {}),
         visualAnnotations: vis?.annotations ?? [],
-        ...(crawl ? { multiPageSummary: crawl.summary } : {}),
+        ...(crawl
+          ? {
+              multiPageSummary: crawl.summary,
+              problematicPages: crawl.pagesCrawled
+                .filter(
+                  (p) =>
+                    p.statusCode >= 400 ||
+                    p.statusCode === 0 ||
+                    p.h1Count !== 1 ||
+                    p.metaLength === 0 ||
+                    p.wordCount < 250,
+                )
+                .slice(0, 4)
+                .map((p) => ({
+                  path: p.path,
+                  statusCode: p.statusCode,
+                  h1Count: p.h1Count,
+                  metaLength: p.metaLength,
+                  wordCount: p.wordCount,
+                })),
+            }
+          : {}),
         ...(brandRep ? { brandReputation: brandRep } : {}),
         ...(soc ? { socialActivity: soc } : {}),
         ...(ads ? { paidAdSignals: ads } : {}),

@@ -1,5 +1,5 @@
 /**
- * Sequence 06 — PSI leanFieldsProjection, Cloudflare Worker Entrypoint & Single-Operator Auth Gate.
+ * Sequence 06 — Cloudflare Worker Entrypoint & Single-Operator Auth Gate.
  */
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -7,7 +7,6 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { D1DatabaseLike, D1PreparedStatementLike } from "../src/adapters/cloudflare/d1-repositories.js";
-import { buildPageSpeedApiUrl } from "../src/modules/pagespeed.js";
 import {
   createSessionCookieValue,
   verifySessionCookieValue,
@@ -58,19 +57,6 @@ function makeFakeR2() {
   };
 }
 
-describe("Seq06 — PSI leanFieldsProjection", () => {
-  it("builds a PageSpeed API v5 URL with fields= projection when leanFieldsProjection is true", () => {
-    const url = buildPageSpeedApiUrl("https://acme.co.za", "mobile", {
-      leanFieldsProjection: true,
-    });
-    const parsed = new URL(url);
-    const fields = parsed.searchParams.get("fields");
-    expect(fields).toBeTruthy();
-    expect(fields).toContain("lighthouseResult.categories");
-    expect(fields).toContain("largest-contentful-paint");
-  });
-});
-
 describe("Seq06 — Static Worker Bundle Isolation", () => {
   it("src/worker/index.ts transitively imports zero playwright, node:fs, or @hono/node-server modules", async () => {
     const visited = new Set<string>();
@@ -91,6 +77,7 @@ describe("Seq06 — Static Worker Bundle Isolation", () => {
       const importRe = /(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g;
       let m: RegExpExecArray | null;
       while ((m = importRe.exec(content)) !== null) {
+        if (/^(?:import|export)\s+type\b/.test(m[0].trim())) continue;
         const spec = m[1]!;
         if (
           spec.includes("playwright") ||

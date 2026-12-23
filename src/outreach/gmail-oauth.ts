@@ -57,6 +57,32 @@ export function buildGmailOAuthStartUrl(params: {
   return `https://accounts.google.com/o/oauth2/v2/auth?${q.toString()}`;
 }
 
+export class GmailReauthRequiredError extends Error {
+  readonly reauthRequired = true;
+  constructor(message: string) {
+    super(message);
+    this.name = "GmailReauthRequiredError";
+  }
+}
+
+export async function fetchWithAbortTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 15_000,
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, {
+      ...init,
+      signal: init.signal ?? controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function exchangeGmailOAuthCode(params: {
   code: string;
   clientId: string;
@@ -81,19 +107,24 @@ export async function exchangeGmailOAuthCode(params: {
     formParams["code_verifier"] = params.codeVerifier;
   }
 
-  const res = await fetchFn("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams(formParams).toString(),
-  });
-  const json = (await res.json()) as {
+  const res = await fetchWithAbortTimeout(
+    "https://oauth2.googleapis.com/token",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams(formParams).toString(),
+    },
+    15_000,
+    fetchFn,
+  );
+  const json = (await res.json().catch(() => null)) as {
     access_token?: string;
     refresh_token?: string;
     expires_in?: number;
     error?: string;
-  };
-  if (!res.ok || !json.access_token || !json.refresh_token) {
-    throw new Error(`Gmail OAuth code exchange failed: ${json.error ?? res.status}`);
+  } | null;
+  if (!res.ok || !json?.access_token || !json?.refresh_token) {
+    throw new Error(`Gmail OAuth code exchange failed: ${json?.error ?? res.status}`);
   }
   return {
     accessToken: json.access_token,
@@ -111,33 +142,45 @@ export async function getValidGmailAccessToken(params: {
   fetchFn?: typeof fetch;
 }): Promise<string> {
   const { ports, connection, encryptionKey } = params;
-  const expMs = Date.parse(connection.tokenExpiresAt);
-  if (Number.isFinite(expMs) && expMs > Date.now() + 90_000) {
-    return decryptSecret(connection.accessTokenEnc, encryptionKey);
+  if (connection.status === "expired_needs_reauth" || connection.status === "revoked") {
+    throw new GmailReauthRequiredError(
+      "Gmail connection expired or revoked — please reconnect in Settings",
+    );
   }
 
-  const refreshToken = await decryptSecret(connection.refreshTokenEnc, encryptionKey);
-  const fetchFn = params.fetchFn ?? globalThis.fetch;
-  const res = await fetchFn("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: params.clientId,
-      client_secret: params.clientSecret,
-      refresh_token: refreshToken,
-      grant_type: "refresh_token",
-    }).toString(),
-  });
+  const aad = `${connection.operatorId}:${connection.senderEmail}`;
+  const expMs = Date.parse(connection.tokenExpiresAt);
+  if (Number.isFinite(expMs) && expMs > Date.now() + 90_000) {
+    return decryptSecret(connection.accessTokenEnc, encryptionKey, aad);
+  }
 
-  const json = (await res.json().catch(() => ({}))) as {
+  const refreshToken = await decryptSecret(connection.refreshTokenEnc, encryptionKey, aad);
+  const fetchFn = params.fetchFn ?? globalThis.fetch;
+  const res = await fetchWithAbortTimeout(
+    "https://oauth2.googleapis.com/token",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: params.clientId,
+        client_secret: params.clientSecret,
+        refresh_token: refreshToken,
+        grant_type: "refresh_token",
+      }).toString(),
+    },
+    15_000,
+    fetchFn,
+  );
+
+  const json = (await res.json().catch(() => null)) as {
     access_token?: string;
     refresh_token?: string;
     expires_in?: number;
     error?: string;
-  };
+  } | null;
 
-  if (!res.ok || !json.access_token) {
-    if (json.error === "invalid_grant") {
+  if (!res.ok || !json?.access_token) {
+    if (json?.error === "invalid_grant") {
       await ports.oauth.update(connection.id, { status: "expired_needs_reauth" });
       await ports.notifications.create({
         operatorId: connection.operatorId,
@@ -146,15 +189,17 @@ export async function getValidGmailAccessToken(params: {
         outreachEmailId: null,
         message: `Gmail token for ${connection.senderEmail} expired (invalid_grant). Reconnect in Settings.`,
       });
-      throw new Error("Gmail OAuth token expired (invalid_grant) — needs reauth");
+      throw new GmailReauthRequiredError(
+        "Gmail OAuth token expired (invalid_grant) — needs reauth; please reconnect in Settings",
+      );
     }
-    throw new Error(`Gmail token refresh failed (${res.status}): ${json.error ?? "unknown"}`);
+    throw new Error(`Gmail token refresh failed (${res.status}): ${json?.error ?? "unknown"}`);
   }
 
   const nextExp = new Date(Date.now() + (json.expires_in ?? 3600) * 1000).toISOString();
-  const nextAccessEnc = await encryptSecret(json.access_token, encryptionKey);
+  const nextAccessEnc = await encryptSecret(json.access_token, encryptionKey, aad);
   const nextRefreshEnc = json.refresh_token
-    ? await encryptSecret(json.refresh_token, encryptionKey)
+    ? await encryptSecret(json.refresh_token, encryptionKey, aad)
     : connection.refreshTokenEnc;
 
   await ports.oauth.update(connection.id, {

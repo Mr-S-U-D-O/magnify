@@ -454,8 +454,8 @@ export function renderImpactEffortMatrixSvg(
   <text x="${left + 6}" y="${top + height - 6}" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#9A4A00">Fill-ins</text>
   <text x="${left + width - 6}" y="${top + height - 6}" text-anchor="end" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#475569">Long-term</text>
 
-  <text x="${left + width / 2}" y="${top + height + 16}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="500" fill="#475569">Implementation effort →</text>
-  <text x="14" y="${top + height / 2}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="500" fill="#475569" transform="rotate(-90 14 ${top + height / 2})">Business impact →</text>
+  <text x="${left + width / 2}" y="${top + height + 16}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="500" fill="#475569">Implementation effort (low to high)</text>
+  <text x="14" y="${top + height / 2}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="500" fill="#475569" transform="rotate(-90 14 ${top + height / 2})">Business impact (low to high)</text>
   ${pins}
 </svg>`;
 }

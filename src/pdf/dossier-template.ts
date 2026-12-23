@@ -146,6 +146,7 @@ export function renderFullDossierHtml(params: {
   const ads = v3?.paidAdSignals;
   const wb = v3?.waybackHistory;
   const crawl = report.stage1.modules.multiPageCrawl?.data;
+  const crawlOk = report.stage1.modules.multiPageCrawl?.status === "ok" && Boolean(crawl);
   const comp1 = serp.competitorMatrix.find((r) => r.role === "competitor");
 
   const radarAxes = RADAR_PILLARS.map((rp) => ({
@@ -205,13 +206,13 @@ export function renderFullDossierHtml(params: {
     {
       label: clientName,
       value: brandRep?.prospectGbp.reviewCount ?? null,
-      subLabel: brandRep?.prospectGbp.rating ? `${brandRep.prospectGbp.rating}★` : undefined,
+      subLabel: brandRep?.prospectGbp.rating ? `${brandRep.prospectGbp.rating}/5 rating` : undefined,
       isClient: true,
     },
     ...(brandRep?.competitorReviews ?? []).slice(0, 3).map((cr) => ({
       label: cr.domain,
       value: cr.reviewCount,
-      subLabel: cr.rating ? `${cr.rating}★` : undefined,
+      subLabel: cr.rating ? `${cr.rating}/5 rating` : undefined,
       isClient: false,
     })),
   ];
@@ -395,7 +396,7 @@ export function renderFullDossierHtml(params: {
             </tbody>
           </table>
           <div style="margin-top:4px;font-size:7.8px;color:#334155;">
-            <span style="font-weight:500;color:#03192A;">Automated accessibility (WCAG 2.1 AA):</span> ${v3?.accessibilityViolations ?? 0} violation(s) found.
+            <span style="font-weight:500;color:#03192A;">Automated accessibility (WCAG 2.1 AA):</span> ${v3?.accessibilityViolations ?? 0} violation(s) found
           </div>
         </div>
       </div>
@@ -411,15 +412,15 @@ export function renderFullDossierHtml(params: {
 
       <div style="display:grid;grid-template-columns:repeat(${crux ? 4 : 3},1fr);gap:7px;">
         <div class="card" style="text-align:center;padding:6px;">
-          <div style="font-size:7.6px;color:#64748B;font-weight:500;">Mobile score</div>
+          <div style="font-size:7.6px;color:#64748B;font-weight:500;">Mobile score (vs. 90+ target)</div>
           <div style="font-size:16px;font-weight:600;color:${branding.primaryDark};">${speed?.mobilePerformance !== null && speed?.mobilePerformance !== undefined ? `${speed.mobilePerformance}/100` : "N/A"}</div>
         </div>
         <div class="card" style="text-align:center;padding:6px;">
-          <div style="font-size:7.6px;color:#64748B;font-weight:500;">Desktop score</div>
+          <div style="font-size:7.6px;color:#64748B;font-weight:500;">Desktop score (vs. 90+ target)</div>
           <div style="font-size:16px;font-weight:600;color:${branding.primaryDark};">${speed?.desktopPerformance !== null && speed?.desktopPerformance !== undefined ? `${speed.desktopPerformance}/100` : "N/A"}</div>
         </div>
         <div class="card" style="text-align:center;padding:6px;">
-          <div style="font-size:7.6px;color:#64748B;font-weight:500;">Mobile LCP</div>
+          <div style="font-size:7.6px;color:#64748B;font-weight:500;">Mobile LCP (vs. 2.5s target)</div>
           <div style="font-size:16px;font-weight:600;color:${branding.primaryDark};">${esc(speed?.mobileLcpDisplay ?? "N/A")}</div>
         </div>
         ${
@@ -485,7 +486,7 @@ export function renderFullDossierHtml(params: {
                       <div style="font-size:7.6px;color:#475569;margin-top:4px;">
                         ${
                           brandRep?.prospectGbp.found
-                            ? `Verified GBP: <span style="font-weight:500;color:#03192A;">${esc(brandRep.prospectGbp.title)}</span> (${brandRep.prospectGbp.rating ?? "N/A"}★, ${brandRep.prospectGbp.reviewCount ?? 0} reviews)`
+                            ? `Verified GBP: <span style="font-weight:500;color:#03192A;">${esc(brandRep.prospectGbp.title)}</span> (${brandRep.prospectGbp.rating ?? "N/A"}/5 rating, ${brandRep.prospectGbp.reviewCount ?? 0} reviews)`
                             : "No Google Business Profile panel surfaced on brand search."
                         }
                       </div>
@@ -518,13 +519,15 @@ export function renderFullDossierHtml(params: {
           ${(social?.channels ?? [])
             .map((ch) => {
               const badge =
-                ch.status === "linked_and_found" || ch.status === "linked_unverified"
+                ch.status === "linked_and_found"
                   ? `<span class="pill pill-quick">Active</span>`
-                  : ch.status === "found_in_serp_not_linked"
-                    ? `<span class="pill pill-high">Unlinked</span>`
-                    : ch.status === "broken_link"
-                      ? `<span class="pill pill-critical">Broken</span>`
-                      : `<span class="pill" style="background:#F8FAFC;color:#64748B;border:1px solid #E2E8F0;">Missing</span>`;
+                  : ch.status === "linked_unverified"
+                    ? `<span class="pill" style="background:#EFF6FC;color:#1E40AF;border:1px solid #BFDBFE;">Linked (unverified)</span>`
+                    : ch.status === "found_in_serp_not_linked"
+                      ? `<span class="pill pill-high">Unlinked</span>`
+                      : ch.status === "broken_link"
+                        ? `<span class="pill pill-critical">Broken</span>`
+                        : `<span class="pill" style="background:#F8FAFC;color:#64748B;border:1px solid #E2E8F0;">Not linked</span>`;
               return `<div style="border:1px solid #E2E8F0;border-radius:5px;padding:5px 6px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;">
                   <span style="font-size:8.2px;font-weight:600;color:#03192A;">${esc(ch.platform)}</span>
@@ -653,9 +656,13 @@ export function renderFullDossierHtml(params: {
 
       <div class="card" style="padding:7px 9px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-          <div class="section-title" style="margin:0;">Multi-page site crawl (${crawl?.summary.pagesAudited ?? 0} pages audited)</div>
+          <div class="section-title" style="margin:0;">Multi-page site crawl (${crawlOk ? `${crawl!.summary.pagesAudited} pages audited` : "unavailable"})</div>
           <div style="font-size:7.6px;color:#475569;">
-            Broken: <span style="font-weight:600;color:#03192A;">${crawl?.summary.brokenPagesCount ?? 0}</span> · Thin (&lt;250w): <span style="font-weight:600;color:#03192A;">${crawl?.summary.thinContentPages.length ?? 0}</span> · Missing alts: <span style="font-weight:600;color:#03192A;">${crawl?.summary.totalImgsMissingAlt ?? 0}</span>
+            ${
+              crawlOk
+                ? `Broken: <span style="font-weight:600;color:#03192A;">${crawl!.summary.brokenPagesCount}</span> · Thin (&lt;250w): <span style="font-weight:600;color:#03192A;">${crawl!.summary.thinContentPages.length}</span> · Missing alts: <span style="font-weight:600;color:#03192A;">${crawl!.summary.totalImgsMissingAlt}</span>`
+                : `Multi-page crawl unavailable (${esc(report.stage1.modules.multiPageCrawl?.status ?? "skipped")})`
+            }
           </div>
         </div>
         ${

@@ -173,9 +173,13 @@ describe("Seq10 — Pure-TS MIME Draft Composer", () => {
     });
     const rawTracked = decodeBase64Url(tracked.rawBase64Url);
     expect(rawTracked).toContain("Content-Type: multipart/alternative");
-    const htmlB64Match = rawTracked.match(/Content-Type: text\/html[^\r\n]*\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=]+)/);
+    const htmlB64Match = rawTracked.match(
+      /Content-Type: text\/html[^\r\n]*\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+)/,
+    );
     expect(htmlB64Match).toBeTruthy();
-    const decodedHtml = Buffer.from(htmlB64Match![1]!, "base64").toString("utf-8");
+    const decodedHtml = Buffer.from(htmlB64Match![1]!.replace(/\r\n/g, ""), "base64").toString(
+      "utf-8",
+    );
     expect(decodedHtml).toContain("https://mag.workers.dev/t/o/pixtok123.gif");
     expect(rawTracked).toContain(`In-Reply-To: ${plain.rfcMessageId}`);
     expect(tracked.threadId).toBe("gmail_thread_99");
@@ -275,7 +279,7 @@ describe("Seq10 — Tracking Pixel Classification & RFC 8058 Unsubscribe", () =>
     );
     expect((await ports.outreach.getOutreachEmail(oe.id))?.humanLikelyOpenCount).toBe(0);
 
-    // 3. Sent 60s ago + GoogleImageProxy -> pixel_open_likely_human with viaImageProxy
+    // 3. Sent 60s ago + GoogleImageProxy -> pixel_open_proxy_or_bot with viaImageProxy=true (R4-11)
     await ports.outreach.updateOutreachEmail(oe.id, {
       sentAt: new Date(Date.now() - 60_000).toISOString(),
     });
@@ -285,11 +289,22 @@ describe("Seq10 — Tracking Pixel Classification & RFC 8058 Unsubscribe", () =>
       }),
       env,
     );
+    const afterProxy = await ports.outreach.getOutreachEmail(oe.id);
+    expect(afterProxy?.humanLikelyOpenCount).toBe(0);
+    const evsAfterProxy = await ports.outreach.listEventsByLead(lead.id);
+    const proxyEv = evsAfterProxy.find((e) => e.userAgent?.includes("GoogleImageProxy"));
+    expect(proxyEv?.eventType).toBe("pixel_open_proxy_or_bot");
+    expect(proxyEv?.metadataJson).toContain("viaImageProxy");
+
+    // 3b. Sent 60s ago + direct human browser UA -> pixel_open_likely_human
+    await worker.fetch(
+      new Request("https://mag.workers.dev/t/o/tok_pixel_seq10_01.gif", {
+        headers: { "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" },
+      }),
+      env,
+    );
     const afterHuman = await ports.outreach.getOutreachEmail(oe.id);
     expect(afterHuman?.humanLikelyOpenCount).toBe(1);
-    const evs = await ports.outreach.listEventsByLead(lead.id);
-    const proxyEv = evs.find((e) => e.eventType === "pixel_open_likely_human");
-    expect(proxyEv?.metadataJson).toContain("viaImageProxy");
 
     // 4. Unknown token still returns 43-byte GIF 200 OK (no 404 oracle)
     const unknownRes = await worker.fetch(

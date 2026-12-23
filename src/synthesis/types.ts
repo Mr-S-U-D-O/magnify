@@ -130,8 +130,20 @@ export interface VerifiedEvidenceBundle {
     brandProfile?: BrandProfileData;
     croAudit?: CroAuditData;
     accessibilityViolations?: number;
+    accessibilityDetail?: {
+      criticalCount: number;
+      seriousCount: number;
+      topViolations: Array<{ id: string; impact: string; help: string }>;
+    };
     visualAnnotations: VisualAnnotation[];
     multiPageSummary?: MultiPageCrawlSummary;
+    problematicPages?: Array<{
+      path: string;
+      statusCode: number;
+      h1Count: number;
+      metaLength: number;
+      wordCount: number;
+    }>;
     brandReputation?: BrandReputationData;
     socialActivity?: SocialActivityData;
     paidAdSignals?: PaidAdSignalsData;

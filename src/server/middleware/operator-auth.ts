@@ -31,8 +31,9 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
  * Signs an arbitrary JSON payload with HMAC-SHA256 (`<b64url>.<sig>`).
  */
 export async function signHmacJson<T>(payload: T, secret: string): Promise<string> {
+  const cleanSecret = secret.trim();
   const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
-  const key = await importHmacKey(secret);
+  const key = await importHmacKey(cleanSecret);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payloadB64));
   return `${payloadB64}.${toBase64Url(new Uint8Array(sig))}`;
 }
@@ -41,13 +42,14 @@ export async function signHmacJson<T>(payload: T, secret: string): Promise<strin
  * Verifies an HMAC-SHA256 signed JSON token produced by `signHmacJson()`.
  */
 export async function verifyHmacJson<T>(token: string | undefined, secret: string): Promise<T | null> {
-  if (!token || !secret) return null;
+  const cleanSecret = secret.trim();
+  if (!token || !cleanSecret) return null;
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [payloadB64, sigB64] = parts as [string, string];
 
   try {
-    const key = await importHmacKey(secret);
+    const key = await importHmacKey(cleanSecret);
     const valid = await crypto.subtle.verify(
       "HMAC",
       key,
@@ -78,8 +80,15 @@ export async function createSessionCookieValue(
 export async function verifySessionCookieValue(
   cookieVal: string | undefined,
   secret: string,
+  previousSecret?: string,
 ): Promise<{ email: string; exp: number } | null> {
-  const parsed = await verifyHmacJson<{ email?: string; exp?: number }>(cookieVal, secret);
+  let parsed = await verifyHmacJson<{ email?: string; exp?: number }>(cookieVal, secret);
+  if (!parsed && previousSecret?.trim()) {
+    parsed = await verifyHmacJson<{ email?: string; exp?: number }>(
+      cookieVal,
+      previousSecret.trim(),
+    );
+  }
   if (!parsed || !parsed.email || typeof parsed.exp !== "number" || Date.now() > parsed.exp) {
     return null;
   }
@@ -197,6 +206,7 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 export interface OperatorAuthConfig {
   getOperatorEmail: (env: unknown) => string;
   getSessionSecret: (env: unknown) => string;
+  getPreviousSessionSecret?: (env: unknown) => string;
   allowLoopbackBypass?: boolean;
 }
 
@@ -220,7 +230,8 @@ export function createOperatorAuthMiddleware(config: OperatorAuthConfig): Middle
     const cookies = parseCookies(c.req.header("cookie"));
     const session = await verifySessionCookieValue(
       cookies["mag_session"],
-      config.getSessionSecret(c.env),
+      config.getSessionSecret(c.env).trim(),
+      config.getPreviousSessionSecret?.(c.env)?.trim(),
     );
     if (!session) {
       const accept = c.req.header("accept") ?? "";

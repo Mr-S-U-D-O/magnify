@@ -199,9 +199,9 @@ const CLIENT_CORE_JS = `
 
   async function refreshSidebarAndStatus() {
     const [aRes, sRes, nRes] = await Promise.all([
-      apiFetch('/api/audits'),
-      apiFetch('/api/system/status'),
-      apiFetch('/api/notifications').catch(() => null),
+      apiFetch('/api/audits', { cache: 'no-store' }),
+      apiFetch('/api/system/status?t=' + Date.now(), { cache: 'no-store' }),
+      apiFetch('/api/notifications', { cache: 'no-store' }).catch(() => null),
     ]);
     if (!aRes.ok || !sRes.ok) return;
     const aJson = await aRes.json();
@@ -226,8 +226,13 @@ const CLIENT_CORE_JS = `
     const apiList = Object.values(systemStatus.apis || {});
     const activeCount = apiList.filter((x) => x.configured).length;
     const pill = $('topbar-api-pill');
-    pill.textContent = activeCount + '/' + apiList.length + ' integrations ready';
-    pill.className = 'badge ' + (activeCount === apiList.length ? 'badge-pass' : 'badge-warn');
+    if (pill) {
+      pill.textContent = activeCount + '/' + apiList.length + ' integrations ready';
+      pill.className = 'badge ' + (activeCount === apiList.length ? 'badge-pass' : 'badge-warn');
+      pill.style.cursor = 'pointer';
+      pill.title = apiList.map((x) => (x.configured ? '✓ ' : '✗ ') + x.label).join('\\n');
+      pill.onclick = () => { location.hash = '#/settings'; };
+    }
 
     const usage = systemStatus.usage || {};
     const caps = systemStatus.usageCaps || { brightDataSerp: 5000 };

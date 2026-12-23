@@ -410,13 +410,19 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   // System & Integration Health Status (never returns actual secret key values)
   app.get("/api/system/status", async (c) => {
-    const [audits, usage] = await Promise.all([
+    const [audits, usage, op] = await Promise.all([
       listSavedAudits(options.outputDir),
       loadMonthlyUsage(options.usagePath),
+      options.ports
+        ? options.ports.operators
+            .ensureDefaultOperator(options.operatorEmail ?? "operator@magnify.local")
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
     const customBlocklist = listCustomBlockedDomains(options.customBlocklistPath);
     const hasKey = (name: string) => Boolean(process.env[name]?.trim());
 
+    c.header("Cache-Control", "no-store");
     return c.json({
       brand: "Magnify",
       appVersion: "4.0.0",
@@ -438,7 +444,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
           label: "Gmail OAuth2 (Drafts-Only)",
         },
         tally: {
-          configured: hasKey("TALLY_QUALIFY_FORM_URL"),
+          configured: hasKey("TALLY_QUALIFY_FORM_URL") || Boolean(op?.bookingLink?.trim()),
           label: "Tally Lead Qualification + Calendly",
         },
         playwright: { configured: true, label: "Playwright Chromium Recon & PDF" },

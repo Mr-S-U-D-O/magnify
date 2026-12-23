@@ -720,6 +720,7 @@ export const DASHBOARD_CLIENT_JS = `
       });
       if (res.ok) {
         showToast('Settings saved');
+        await refreshSidebarAndStatus();
       } else {
         const err = await res.json().catch(() => ({}));
         showToast(err.error || 'Failed to save settings');
@@ -739,6 +740,7 @@ export const DASHBOARD_CLIENT_JS = `
           });
           if (res.ok) {
             showToast('Gmail disconnected');
+            await refreshSidebarAndStatus();
             renderSettings();
           } else {
             const err = await res.json().catch(() => ({}));
@@ -771,6 +773,7 @@ export const DASHBOARD_CLIENT_JS = `
         });
         if (res.ok) {
           showToast('Branding saved');
+          await refreshSidebarAndStatus();
           renderSettings();
         } else {
           const err = await res.json().catch(() => ({}));
@@ -993,6 +996,15 @@ export const DASHBOARD_CLIENT_JS = `
   }
 
   window.addEventListener('hashchange', route);
+  window.addEventListener('focus', () => {
+    if (!sessionExpiredShown) refreshSidebarAndStatus();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !sessionExpiredShown) refreshSidebarAndStatus();
+  });
+  setInterval(() => {
+    if (!document.hidden && !sessionExpiredShown) refreshSidebarAndStatus();
+  }, 30000);
   refreshSidebarAndStatus().then(() => { route(); syncActiveJobs(); });
 })();
 `;

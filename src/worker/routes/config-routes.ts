@@ -34,6 +34,7 @@ export function createWorkerConfigRoutes() {
     ]);
     const hasKey = (val: string | undefined) => Boolean(val?.trim());
 
+    c.header("Cache-Control", "no-store");
     return c.json({
       brand: "Magnify",
       appVersion: "4.0.0",
@@ -66,7 +67,7 @@ export function createWorkerConfigRoutes() {
           label: "Gmail OAuth2 (Drafts-Only)",
         },
         tally: {
-          configured: hasKey(c.env.TALLY_QUALIFY_FORM_URL),
+          configured: hasKey(c.env.TALLY_QUALIFY_FORM_URL) || Boolean(op.bookingLink?.trim()),
           label: "Tally Lead Qualification + Calendly",
         },
         playwright: {

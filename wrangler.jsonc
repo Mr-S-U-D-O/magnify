@@ -16,7 +16,7 @@
     {
       "binding": "DB",
       "database_name": "magnify-outreach-db",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "database_id": "898c722b-8241-41ef-bc0f-a98d7e940807",
       "migrations_dir": "migrations"
     }
   ],

@@ -180,12 +180,18 @@ export async function createTwoStepGmailDraft(
     );
   }
 
-  const unsubToken = await createSignedUnsubscribeToken(
-    { leadId: lead.id, contactId: contact.id, email: contact.email, operatorId: operator.id },
-    params.tokenSecret,
-  );
   const base = params.appBaseUrl.replace(/\/+$/, "");
-  const unsubscribeUrl = `${base}/unsubscribe/${unsubToken}`;
+  const trackingToken = newToken(16);
+  let unsubscribeUrl: string;
+  if (kind === "email1_brief" || kind === "followup_microsite") {
+    unsubscribeUrl = `${base}/u/${trackingToken}`;
+  } else {
+    const unsubToken = await createSignedUnsubscribeToken(
+      { leadId: lead.id, contactId: contact.id, email: contact.email, operatorId: operator.id },
+      params.tokenSecret,
+    );
+    unsubscribeUrl = `${base}/unsubscribe/${unsubToken}`;
+  }
   const leadMagnetUrl = params.audit?.publicSlug ? `${base}/r/${params.audit.publicSlug}` : null;
 
   const gate = renderAndValidateOutreachEmail({
@@ -314,7 +320,7 @@ export async function createTwoStepGmailDraft(
       renderedSubject: gate.renderedSubject,
       renderedText: gate.renderedText,
       renderedHtml: null,
-      trackingToken: newToken(18),
+      trackingToken,
       rfcMessageId: mime.rfcMessageId,
     });
     persistedRowId = createdRow.id;

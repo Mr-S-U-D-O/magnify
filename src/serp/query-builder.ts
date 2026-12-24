@@ -1,5 +1,16 @@
-import type { BrowserReconData, BrowserReconNavLink, NormalizedTarget } from "../types/audit.js";
+import { z } from "zod";
+import { classifyLocalTrade } from "../constants/sa-geo-taxonomy.js";
+import { getDefaultPrompt } from "../prompts/default-prompts.js";
 import type {
+  BrowserReconData,
+  BrowserReconNavLink,
+  LocationResolutionResult,
+  MultiZoneEvidenceBag,
+  NormalizedTarget,
+} from "../types/audit.js";
+import { callGeminiJson } from "../utils/gemini-client.js";
+import type {
+  AdaptiveQueryLadder,
   BusinessScope,
   ResolvedBusinessScope,
   TargetQueryInfo,
@@ -441,5 +452,311 @@ export function buildTargetQuery(params: {
     source: "inferred_heuristic",
     confidence: "low",
     rationale: `Fallback to domain stem (${businessScope})`,
+  };
+}
+
+const GENERIC_NON_BRAND_WORDS = new Set([
+  "the", "and", "for", "with", "pro", "sa", "za", "south", "africa", "co", "pty", "ltd",
+  "inc", "llc", "corp", "group", "services", "service", "solutions", "contractors", "contractor",
+  "company", "home", "welcome", "roof", "roofing", "plumbing", "plumber", "electrical", "electrician",
+  "solar", "security", "cleaning", "cleaners", "painting", "painters", "building", "builders",
+  "renovation", "renovations", "maintenance", "repairs", "repair", "waterproofing", "paving",
+  "landscaping", "tree", "felling", "pest", "control", "aircon", "hvac", "gate", "motors",
+  "fencing", "pool", "pools", "glass", "aluminium", "tiling", "flooring", "carpentry",
+  "johannesburg", "pretoria", "cape", "town", "durban", "boksburg", "benoni", "sandton",
+  "centurion", "randburg", "midrand", "roodepoort", "kempton", "park", "edenvale", "alberton",
+]);
+
+const GENERIC_ONLY_QUERY_RE = /^(?:home|welcome|services?|company|solutions?|contact|about|south africa)$/i;
+
+export function validateBuyerIntentQuery(params: {
+  query: string;
+  businessName?: string;
+  domain: string;
+  fallbackQuery: string;
+  locationLabel?: string;
+}): { valid: boolean; cleanedQuery: string; rejectionReason?: string } {
+  const raw = params.query.replace(/\s+/g, " ").trim();
+  if (!raw || raw.length < 4) {
+    return { valid: false, cleanedQuery: params.fallbackQuery, rejectionReason: "Query too short or empty" };
+  }
+
+  const lower = raw.toLowerCase();
+  const domainLower = params.domain.toLowerCase();
+  const domainStem = (domainLower.split(".")[0] ?? "").replace(/[^a-z0-9]/g, "");
+
+  if (lower.includes(domainLower) || (domainStem.length >= 4 && lower.replace(/[^a-z0-9]/g, "").includes(domainStem))) {
+    return { valid: false, cleanedQuery: params.fallbackQuery, rejectionReason: "Query contains domain stem" };
+  }
+
+  const normQuery = lower.replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  if (params.businessName) {
+    const normBiz = params.businessName
+      .toLowerCase()
+      .replace(/\b(?:pty|ltd|inc|llc|co)\b/g, " ")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (normBiz.length >= 4 && (normQuery === normBiz || normQuery.startsWith(`${normBiz} `) || normQuery.includes(` ${normBiz}`))) {
+      return { valid: false, cleanedQuery: params.fallbackQuery, rejectionReason: "Query contains business name" };
+    }
+
+    const bizTokens = normBiz.split(/\s+/).filter((t) => t.length >= 3 && !GENERIC_NON_BRAND_WORDS.has(t));
+    const qTokens = new Set(normQuery.split(/\s+/));
+    for (const bt of bizTokens) {
+      if (qTokens.has(bt)) {
+        return { valid: false, cleanedQuery: params.fallbackQuery, rejectionReason: `Query contains brand token "${bt}"` };
+      }
+    }
+  }
+
+  // Strip location label and check if meaningful trade words remain
+  let withoutLoc = normQuery;
+  if (params.locationLabel) {
+    for (const part of params.locationLabel.toLowerCase().split(/[,\s]+/)) {
+      if (part.length >= 3) {
+        withoutLoc = withoutLoc.replace(new RegExp(`\\b${part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi"), " ");
+      }
+    }
+  }
+  withoutLoc = withoutLoc.replace(/\b(?:near|in|at|the|and|co|pty|ltd)\b/gi, " ").replace(/\s+/g, " ").trim();
+  if (!withoutLoc || GENERIC_ONLY_QUERY_RE.test(withoutLoc) || withoutLoc.length < 3) {
+    return { valid: false, cleanedQuery: params.fallbackQuery, rejectionReason: "Query lacks concrete buyer-intent service terms" };
+  }
+
+  return { valid: true, cleanedQuery: raw.slice(0, 75) };
+}
+
+const AdaptiveQueryResponseSchema = z.object({
+  primaryService: z.string().min(2).max(60),
+  tradeCategory: z.string().min(2).max(60),
+  suburbSpecific: z.string().min(3).max(80),
+  suburbCategory: z.string().min(3).max(80),
+  metroSpecific: z.string().min(3).max(80),
+  mapsQuery: z.string().min(3).max(80),
+  rationale: z.string().min(2).max(200).optional(),
+});
+
+function appendLocationIfMissing(term: string, location: string): string {
+  const cleanTerm = term.trim();
+  const cleanLoc = location.trim();
+  if (!cleanLoc) return cleanTerm;
+  const primaryLoc = cleanLoc.split(",")[0]?.trim() || cleanLoc;
+  return cleanTerm.toLowerCase().includes(primaryLoc.toLowerCase())
+    ? cleanTerm
+    : `${cleanTerm} ${primaryLoc}`;
+}
+
+/**
+ * Evidence-first adaptive query ladder builder (Pass 1A).
+ * Combines 6-Zone Evidence Bag + LocationResolutionResult + Gemini (when available)
+ * + 45-trade offline taxonomy fallback + strict anti-brand validation.
+ */
+export async function buildAdaptiveQueryLadder(params: {
+  target: NormalizedTarget;
+  evidenceBag: MultiZoneEvidenceBag;
+  location: LocationResolutionResult;
+  browserRecon?: BrowserReconData | null;
+  businessName?: string;
+  keyword?: string;
+  businessScope?: BusinessScope;
+  country?: string;
+  geminiApiKey?: string;
+  geminiModel?: string;
+}): Promise<TargetQueryInfo> {
+  const country = (params.country ?? params.location.country ?? "za").trim().toLowerCase() || "za";
+  const requestedScope: BusinessScope = params.businessScope ?? "auto";
+  const primaryCity = params.location.suburb ?? params.location.metro ?? params.location.city;
+  const metro = params.location.metro ?? params.location.city;
+  const businessScope = resolveBusinessScope({
+    requestedScope,
+    browserRecon: params.browserRecon,
+    city: primaryCity,
+  });
+
+  const rawKeyword = params.keyword?.trim();
+  if (rawKeyword) {
+    const cleanTerms = sanitizeKeywordTerms(rawKeyword);
+    const primaryTerm = cleanTerms[0] ?? cleanPhrase(rawKeyword);
+    const secondaryTerm = cleanTerms[1] ?? primaryTerm;
+    const ladder: AdaptiveQueryLadder = {
+      suburbSpecific: appendLocationIfMissing(primaryTerm, primaryCity),
+      suburbCategory: appendLocationIfMissing(secondaryTerm, primaryCity),
+      metroSpecific: appendLocationIfMissing(primaryTerm, metro),
+      mapsQuery: `${primaryTerm} near ${primaryCity}`.trim(),
+    };
+    const queriesUsed = Array.from(
+      new Set([ladder.suburbSpecific, ladder.suburbCategory, ladder.metroSpecific]),
+    ).slice(0, 3);
+    return {
+      query: ladder.suburbSpecific,
+      primaryQuery: ladder.suburbSpecific,
+      queriesUsed,
+      queryLadder: ladder,
+      tradeCategory: primaryTerm,
+      businessScope,
+      requestedScope,
+      country,
+      city: params.location.city,
+      source: "user",
+      confidence: "high",
+      rationale: `User-supplied keyword anchored to resolved location (${params.location.city})`,
+    };
+  }
+
+  // Deterministic 45-trade offline taxonomy baseline
+  const domainStem = (params.target.registrableDomain.split(".")[0] ?? "").replace(/[^a-z0-9]/gi, "");
+  const taxonomy = classifyLocalTrade({
+    gbpCategory: params.evidenceBag.zone5GbpCategory,
+    commercialSlugs: params.evidenceBag.zone1CommercialSlugs,
+    headingsAndNav: [
+      ...params.evidenceBag.zone1PageTitles,
+      ...params.evidenceBag.zone2H2Texts,
+      ...params.evidenceBag.zone2H3Texts,
+      ...params.evidenceBag.zone2NavLabels,
+    ],
+    imageClues: params.evidenceBag.zone4ImageClues,
+    domainStem,
+    bodyText: params.evidenceBag.zone6MainBodyExcerpt,
+  });
+  const specificTerm = taxonomy.trade?.specific ?? "local contractor";
+  const categoryTerm = taxonomy.trade?.category ?? "local service contractor";
+  const fallbackLadder: AdaptiveQueryLadder = {
+    suburbSpecific: appendLocationIfMissing(specificTerm, primaryCity),
+    suburbCategory: appendLocationIfMissing(categoryTerm, primaryCity),
+    metroSpecific: appendLocationIfMissing(specificTerm, metro),
+    mapsQuery: `${categoryTerm} near ${primaryCity}`,
+  };
+
+  let chosenLadder: AdaptiveQueryLadder = fallbackLadder;
+  let tradeCategory = categoryTerm;
+  let source: TargetQueryInfo["source"] = "inferred_taxonomy";
+  let confidence: TargetQueryInfo["confidence"] =
+    taxonomy.score >= 8 ? "high" : taxonomy.score >= 4 ? "medium" : "low";
+  let rationale = `Offline SA trade taxonomy (${taxonomy.trade?.label ?? "general"}, score ${taxonomy.score})`;
+
+  const apiKey = params.geminiApiKey?.trim();
+  if (apiKey) {
+    const systemInstruction = getDefaultPrompt("01-query-builder.txt") ?? undefined;
+    const prompt = JSON.stringify({
+      domain: params.target.registrableDomain,
+      businessName: params.businessName ?? params.target.registrableDomain,
+      resolvedLocation: {
+        suburb: params.location.suburb,
+        metro,
+        province: params.location.province,
+      },
+      evidenceBag: {
+        zone1PageTitles: params.evidenceBag.zone1PageTitles.slice(0, 8),
+        zone1CommercialSlugs: params.evidenceBag.zone1CommercialSlugs.slice(0, 12),
+        zone2H2Texts: params.evidenceBag.zone2H2Texts.slice(0, 8),
+        zone2H3Texts: params.evidenceBag.zone2H3Texts.slice(0, 8),
+        zone2NavLabels: params.evidenceBag.zone2NavLabels.slice(0, 12),
+        zone3AddressTexts: params.evidenceBag.zone3AddressTexts.slice(0, 4),
+        zone4ImageClues: params.evidenceBag.zone4ImageClues.slice(0, 8),
+        zone5GbpCategory: params.evidenceBag.zone5GbpCategory,
+        zone5GbpAddress: params.evidenceBag.zone5GbpAddress,
+        zone6MainBodyExcerpt: params.evidenceBag.zone6MainBodyExcerpt.slice(0, 700),
+      },
+    });
+
+    const aiRes = await callGeminiJson({
+      apiKey,
+      model: params.geminiModel,
+      systemInstruction,
+      prompt,
+      schema: AdaptiveQueryResponseSchema,
+      temperature: 0.1,
+      maxOutputTokens: 350,
+    });
+
+    if (aiRes.ok) {
+      const v1 = validateBuyerIntentQuery({
+        query: aiRes.data.suburbSpecific,
+        businessName: params.businessName,
+        domain: params.target.registrableDomain,
+        fallbackQuery: fallbackLadder.suburbSpecific,
+        locationLabel: `${primaryCity} ${metro}`,
+      });
+      const v2 = validateBuyerIntentQuery({
+        query: aiRes.data.suburbCategory,
+        businessName: params.businessName,
+        domain: params.target.registrableDomain,
+        fallbackQuery: fallbackLadder.suburbCategory,
+        locationLabel: `${primaryCity} ${metro}`,
+      });
+      const v3 = validateBuyerIntentQuery({
+        query: aiRes.data.metroSpecific,
+        businessName: params.businessName,
+        domain: params.target.registrableDomain,
+        fallbackQuery: fallbackLadder.metroSpecific,
+        locationLabel: `${primaryCity} ${metro}`,
+      });
+      const v4 = validateBuyerIntentQuery({
+        query: aiRes.data.mapsQuery,
+        businessName: params.businessName,
+        domain: params.target.registrableDomain,
+        fallbackQuery: fallbackLadder.mapsQuery,
+        locationLabel: `${primaryCity} ${metro}`,
+      });
+
+      if (v1.valid || v2.valid || v3.valid) {
+        chosenLadder = {
+          suburbSpecific: v1.cleanedQuery,
+          suburbCategory: v2.cleanedQuery,
+          metroSpecific: v3.cleanedQuery,
+          mapsQuery: v4.cleanedQuery,
+        };
+        tradeCategory = aiRes.data.tradeCategory;
+        source = "gemini_evidence";
+        confidence = "high";
+        rationale = aiRes.data.rationale ?? `Gemini 6-zone evidence synthesis (${tradeCategory})`;
+      }
+    }
+  } else {
+    // Validate fallback ladder as well so brand stems can never leak
+    chosenLadder = {
+      suburbSpecific: validateBuyerIntentQuery({
+        query: fallbackLadder.suburbSpecific,
+        businessName: params.businessName,
+        domain: params.target.registrableDomain,
+        fallbackQuery: fallbackLadder.suburbSpecific,
+        locationLabel: `${primaryCity} ${metro}`,
+      }).cleanedQuery,
+      suburbCategory: validateBuyerIntentQuery({
+        query: fallbackLadder.suburbCategory,
+        businessName: params.businessName,
+        domain: params.target.registrableDomain,
+        fallbackQuery: fallbackLadder.suburbCategory,
+        locationLabel: `${primaryCity} ${metro}`,
+      }).cleanedQuery,
+      metroSpecific: validateBuyerIntentQuery({
+        query: fallbackLadder.metroSpecific,
+        businessName: params.businessName,
+        domain: params.target.registrableDomain,
+        fallbackQuery: fallbackLadder.metroSpecific,
+        locationLabel: `${primaryCity} ${metro}`,
+      }).cleanedQuery,
+      mapsQuery: fallbackLadder.mapsQuery,
+    };
+  }
+
+  const queriesUsed = Array.from(
+    new Set([chosenLadder.suburbSpecific, chosenLadder.suburbCategory, chosenLadder.metroSpecific]),
+  ).slice(0, 3);
+
+  return {
+    query: chosenLadder.suburbSpecific,
+    primaryQuery: chosenLadder.suburbSpecific,
+    queriesUsed,
+    queryLadder: chosenLadder,
+    tradeCategory,
+    businessScope,
+    requestedScope,
+    country,
+    city: params.location.city,
+    source,
+    confidence,
+    rationale,
   };
 }

@@ -673,7 +673,7 @@ export const DASHBOARD_CSS = `
 
   .toast {
     position: fixed;
-    bottom: 20px;
+    bottom: 92px;
     right: 20px;
     background: var(--navy-deep);
     color: #FFFFFF;
@@ -746,23 +746,52 @@ export const DASHBOARD_CSS = `
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
   }
+  @keyframes fjpPulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.35); opacity: 0.6; }
+  }
+  @keyframes fjpShimmer {
+    0% { background-position: -120px 0; }
+    100% { background-position: 240px 0; }
+  }
   .floating-job-pill {
     position: fixed;
     bottom: 20px;
-    left: 20px;
+    right: 20px;
+    left: auto;
+    width: 280px;
     background: var(--navy-deep);
     color: #FFFFFF;
-    padding: 9px 14px;
-    border-radius: 10px;
+    padding: 12px 14px;
+    border-radius: 12px;
     font-size: 12.5px;
     z-index: 115;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    box-shadow: 0 8px 20px rgba(3, 25, 42, 0.18);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    box-shadow: 0 10px 24px rgba(3, 25, 42, 0.24);
   }
   .floating-job-pill[hidden] { display: none; }
-  .floating-job-pill a { color: var(--orange-main); font-weight: 500; text-decoration: none; }
+  .fjp-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .fjp-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fjp-timer { font-size: 11.5px; color: rgba(255, 255, 255, 0.72); flex: none; }
+  .fjp-stage { font-size: 11.5px; color: rgba(255, 255, 255, 0.85); }
+  .fjp-bar {
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    overflow: hidden;
+  }
+  .fjp-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #FE8C08 0%, #FFB55C 50%, #FE8C08 100%);
+    background-size: 200% 100%;
+    animation: fjpShimmer 1.6s linear infinite;
+    transition: width 320ms ease;
+  }
+  .floating-job-pill .dot-warn { animation: fjpPulse 1.4s ease-in-out infinite; }
+  .floating-job-pill a, .fjp-link { color: var(--orange-main); font-weight: 600; text-decoration: none; font-size: 12px; }
   .wf-bar {
     display: flex;
     align-items: center;
@@ -966,6 +995,14 @@ export const DASHBOARD_CSS = `
   .gsheet-rn {
     width: 38px; min-width: 38px; text-align: center !important;
     background: var(--bg-subtle); color: var(--text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums;
+  }
+  .gsheet th.col-cemail, .gsheet td.col-cemail { min-width: 240px; }
+  .gsheet-cemail-input { min-width: 175px; flex: 1; }
+  .gsheet-btn.is-saved {
+    background: var(--pass-bg);
+    color: var(--pass-fg);
+    border-color: var(--pass-border);
+    font-weight: 600;
   }
   .gsheet-cell-input {
     width: 100%; min-width: 110px; border: 1px solid transparent; background: transparent;

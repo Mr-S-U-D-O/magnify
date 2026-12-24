@@ -68,6 +68,13 @@ export interface BrowserReconData {
   navLinks: BrowserReconNavLink[];
   socialLinks?: string[];
   marketingSignals?: string[];
+  h2Texts?: string[];
+  h3Texts?: string[];
+  addressTexts?: string[];
+  mapsEmbedUrls?: string[];
+  imageClues?: string[];
+  jsonLdRawAddresses?: Array<Record<string, unknown>>;
+  mainBodyExcerpt?: string;
 }
 
 // 2. Google PageSpeed Insights v5
@@ -560,6 +567,71 @@ export interface DecisionEngineResult {
   observableLeakChain?: string;
 }
 
+export type DiscoveryDiagnosticCode =
+  | "TEMPLATE_JSONLD_POISON"
+  | "TEMPLATE_META_PLACEHOLDER"
+  | "MISSING_LOCATION_SIGNALS"
+  | "MISSING_ADDRESS_ELEMENT"
+  | "AGENCY_FOOTER_GEO_CONFLICT"
+  | "VAGUE_HOMEPAGE_OFFER"
+  | "MISSING_GBP_PROFILE"
+  | "SUBURB_ESCALATED_TO_METRO";
+
+export interface DiscoveryDiagnostic {
+  code: DiscoveryDiagnosticCode;
+  severity: "critical" | "high" | "medium" | "info";
+  clientTitle: string;
+  verifiedEvidence: string;
+  businessImpact: string;
+  recommendedFix: string;
+}
+
+export interface JsonLdAddressCandidate {
+  rawText: string;
+  streetAddress?: string;
+  addressLocality?: string;
+  addressRegion?: string;
+  postalCode?: string;
+  addressCountry?: string;
+  poisoned: boolean;
+  poisonReason?: string;
+}
+
+export interface MultiZoneEvidenceBag {
+  zone1CommercialSlugs: string[];
+  zone1PageTitles: string[];
+  zone2H2Texts: string[];
+  zone2H3Texts: string[];
+  zone2NavLabels: string[];
+  zone3AddressTexts: string[];
+  zone3MapsEmbedUrls: string[];
+  zone3ContactPageText: string;
+  zone3Phones: string[];
+  zone4ImageClues: string[];
+  zone5GbpCategory: string | null;
+  zone5GbpAddress: string | null;
+  zone6MainBodyExcerpt: string;
+  jsonLdAddresses: JsonLdAddressCandidate[];
+  quarantinedAgencyCredits: string[];
+}
+
+export interface LocationResolutionResult {
+  suburb: string | null;
+  city: string;
+  metro: string;
+  province: string | null;
+  country: string;
+  confidence: "high" | "medium" | "low";
+  source:
+    | "site_evidence"
+    | "gbp_verified"
+    | "operator_fallback"
+    | "landline_fallback"
+    | "country_default";
+  evidenceBreakdown: string[];
+  typedCityConflict?: string;
+}
+
 export interface Stage1AuditReport {
   schemaVersion: "1.0.0";
   generatedAt: string;
@@ -568,4 +640,7 @@ export interface Stage1AuditReport {
   healthScore: HealthScoreBreakdown;
   v3HealthScore?: V3HealthScoreBreakdown;
   modules: Stage1Modules;
+  evidenceBag?: MultiZoneEvidenceBag;
+  discoveryDiagnostics?: DiscoveryDiagnostic[];
+  locationResolution?: LocationResolutionResult;
 }

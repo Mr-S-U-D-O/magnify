@@ -101,9 +101,9 @@ export function renderRadarChartSvg(
   const accent = safeColor(accentColor);
   const axes = clientPillars.slice(0, 6);
   const count = Math.max(3, axes.length);
-  const cx = 170;
+  const cx = 210;
   const cy = 128;
-  const maxR = 82;
+  const maxR = 80;
 
   const pointAt = (idx: number, val: number) => {
     const angle = (Math.PI * 2 * idx) / count - Math.PI / 2;
@@ -145,7 +145,7 @@ export function renderRadarChartSvg(
   const labels = axes
     .map((ax, i) => {
       const angle = (Math.PI * 2 * i) / count - Math.PI / 2;
-      const lx = cx + (maxR + 22) * Math.cos(angle);
+      const lx = cx + (maxR + 20) * Math.cos(angle);
       const ly = cy + (maxR + 18) * Math.sin(angle);
       const anchor = Math.abs(Math.cos(angle)) < 0.2 ? "middle" : Math.cos(angle) > 0 ? "start" : "end";
       const valText = ax.score !== null ? `${Math.round(ax.score)}` : "N/A";
@@ -161,14 +161,14 @@ export function renderRadarChartSvg(
     })
     .join("");
 
-  return `<svg viewBox="0 0 340 258" width="100%" height="220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="6-Pillar Digital Performance Radar">
+  return `<svg viewBox="0 0 420 264" width="100%" height="220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="6-Pillar Digital Performance Radar">
   ${rings}
   ${spokes}
   <polygon points="${refPts}" fill="#94A3B81A" stroke="#64748B" stroke-width="1.5" stroke-dasharray="4 3" />
   <polygon points="${clientPts}" fill="${accent}2B" stroke="${accent}" stroke-width="2.2" />
   ${dots}
   ${labels}
-  <g transform="translate(18, 240)">
+  <g transform="translate(58, 244)">
     <rect x="0" y="0" width="10" height="10" rx="2" fill="${accent}40" stroke="${accent}" stroke-width="1.5" />
     <text x="15" y="8.5" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="#0B1F3A">Your site</text>
     <line x1="80" y1="5" x2="96" y2="5" stroke="#64748B" stroke-width="1.5" stroke-dasharray="3 2" />
@@ -199,6 +199,7 @@ export function renderSpeedWaterfallSvg(
 
   const clientBarW = cVal !== null ? Math.max(6, toX(cVal) - chartLeft) : 0;
   const rivalBarW = rVal !== null ? Math.max(6, toX(rVal) - chartLeft) : 0;
+  const targetBarW = Math.max(6, toX(2.5) - chartLeft);
 
   return `<svg viewBox="0 0 380 120" width="100%" height="114" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Mobile Load Speed Comparison">
   <rect x="${chartLeft}" y="18" width="${chartWidth}" height="74" fill="#F8FAFC" rx="4" />
@@ -213,12 +214,14 @@ export function renderSpeedWaterfallSvg(
       : `<text x="${chartLeft + 8}" y="42" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="500" fill="#475569">Unavailable</text>`
   }
 
-  <text x="8" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="500" fill="#475569">${esc((comp1Domain ?? "Top Rival").slice(0, 18))}</text>
   ${
     rVal !== null
-      ? `<rect x="${chartLeft}" y="62" width="${rivalBarW.toFixed(1)}" height="18" rx="3" fill="${rivalColor}" />
+      ? `<text x="8" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="600" fill="#475569">${esc(comp1Domain ? `Top Rival (${comp1Domain.slice(0, 12)})` : "Top Rival")}</text>
+         <rect x="${chartLeft}" y="62" width="${rivalBarW.toFixed(1)}" height="18" rx="3" fill="${rivalColor}" />
          <text x="${Math.min(374, chartLeft + rivalBarW + 6).toFixed(1)}" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="600" fill="#0B1F3A">${rVal.toFixed(1)}s</text>`
-      : `<text x="${chartLeft + 8}" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="500" fill="#475569">Unavailable</text>`
+      : `<text x="8" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="500" fill="#15803D">Google Target</text>
+         <rect x="${chartLeft}" y="62" width="${targetBarW.toFixed(1)}" height="18" rx="3" fill="#15803D" opacity="0.85" />
+         <text x="${Math.min(374, chartLeft + targetBarW + 6).toFixed(1)}" y="75" font-family="system-ui,-apple-system,sans-serif" font-size="9.5" font-weight="600" fill="#15803D">2.5s</text>`
   }
 
   <text x="${chartLeft}" y="110" font-family="system-ui,-apple-system,sans-serif" font-size="8" font-weight="500" fill="#475569">0s</text>

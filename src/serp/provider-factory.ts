@@ -1,7 +1,12 @@
 import type { ModuleResult } from "../types/audit.js";
 import { BrightDataSerpProvider } from "./brightdata.js";
 import { SerperSerpProvider } from "./serper.js";
-import type { SerpProvider, SerpSearchParams, SerpSearchResponse } from "./types.js";
+import type {
+  SerpLocalPackItem,
+  SerpProvider,
+  SerpSearchParams,
+  SerpSearchResponse,
+} from "./types.js";
 
 export type SerpProviderMode = "auto" | "brightdata" | "serper" | "none";
 
@@ -36,6 +41,20 @@ export class ResilientSerpProvider implements SerpProvider {
     }
     const fallbackRes = await this.fallback.search(input);
     return fallbackRes.status === "ok" ? fallbackRes : primaryRes;
+  }
+
+  async searchPlaces(
+    query: string,
+    opts?: { gl?: string; location?: string; bypassCache?: boolean },
+  ): Promise<SerpLocalPackItem[]> {
+    if (this.primary.searchPlaces) {
+      const res = await this.primary.searchPlaces(query, opts);
+      if (res.length > 0 || !this.fallback?.searchPlaces) return res;
+    }
+    if (this.fallback?.searchPlaces) {
+      return this.fallback.searchPlaces(query, opts);
+    }
+    return [];
   }
 }
 

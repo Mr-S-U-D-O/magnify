@@ -10,6 +10,7 @@ import type {
 import type { ContactEmailType, ContactVerificationStatus } from "../../modules/contact-parser.js";
 import type { IcpTier } from "../../scoring/icp-fit.js";
 import { verifyRunnerSignature } from "../../utils/hmac.js";
+import { edgeFetchWithTimeout } from "../../utils/edge-fetch.js";
 import { newToken } from "../../utils/id.js";
 
 const ALLOWED_ARTIFACT_KINDS = new Set<AuditArtifactRecord["kind"]>([
@@ -42,6 +43,26 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
+async function verifyRunnerHmacRequest(
+  c: { req: { url: string; header(n: string): string | undefined; raw: Request } },
+  secret: string,
+) {
+  const tsHeader = c.req.header("x-magnify-timestamp");
+  const sigHeader = c.req.header("x-magnify-signature");
+  const ts = tsHeader ? Number(tsHeader) : Number.NaN;
+  const rawBuf = new Uint8Array(await c.req.raw.clone().arrayBuffer());
+  const pathname = new URL(c.req.url).pathname;
+  const ok = await verifyRunnerSignature(
+    secret,
+    ts,
+    c.req.raw.method,
+    pathname,
+    rawBuf,
+    sigHeader ?? "",
+  );
+  return { ok, rawBuf };
+}
+
 export function createInternalRunnerRoutes(options: {
   getPorts: (env: unknown) => StoragePorts;
   getCallbackSecret: (env: unknown) => string;
@@ -53,21 +74,7 @@ export function createInternalRunnerRoutes(options: {
     c: { req: { url: string; header(n: string): string | undefined; raw: Request } },
     env: unknown,
   ) {
-    const tsHeader = c.req.header("x-magnify-timestamp");
-    const sigHeader = c.req.header("x-magnify-signature");
-    const ts = tsHeader ? Number(tsHeader) : Number.NaN;
-    const rawBuf = new Uint8Array(await c.req.raw.clone().arrayBuffer());
-    const secret = options.getCallbackSecret(env);
-    const pathname = new URL(c.req.url).pathname;
-    const ok = await verifyRunnerSignature(
-      secret,
-      ts,
-      c.req.raw.method,
-      pathname,
-      rawBuf,
-      sigHeader ?? "",
-    );
-    return { ok, rawBuf };
+    return verifyRunnerHmacRequest(c, options.getCallbackSecret(env));
   }
 
   // Poll pending jobs (used by automatic local residential poller)
@@ -210,13 +217,23 @@ export function createInternalRunnerRoutes(options: {
     });
   });
 
-  // Extend lease while runner is actively executing
+  // Extend lease while runner is actively executing (optionally updating stage/message)
   router.post("/:jobId/heartbeat", async (c) => {
-    const { ok } = await verifyRequest(c, c.env);
+    const { ok, rawBuf } = await verifyRequest(c, c.env);
     if (!ok) return c.json({ error: "Invalid runner signature" }, 401);
 
     const jobId = c.req.param("jobId");
     if (!SAFE_JOB_ID_RE.test(jobId)) return c.json({ error: "Invalid jobId" }, 400);
+
+    const rawText = new TextDecoder().decode(rawBuf);
+    let body: { stage?: unknown; message?: unknown } = {};
+    if (rawText.trim()) {
+      try {
+        body = JSON.parse(rawText) as { stage?: unknown; message?: unknown };
+      } catch {
+        return c.json({ error: "Invalid JSON body" }, 400);
+      }
+    }
 
     const ports = options.getPorts(c.env);
     const nowIso = new Date().toISOString();
@@ -225,7 +242,23 @@ export function createInternalRunnerRoutes(options: {
     if (!extended) {
       return c.json({ error: "Job is not running or does not exist" }, 409);
     }
-    return c.json({ ok: true, leaseExpiresAt });
+
+    const nextStage =
+      typeof body.stage === "string" && body.stage.trim().length > 0 && body.stage.trim().length <= 64
+        ? body.stage.trim()
+        : undefined;
+    const nextMessage =
+      typeof body.message === "string" && body.message.trim().length > 0 && body.message.trim().length <= 240
+        ? body.message.trim()
+        : undefined;
+    if (nextStage || nextMessage) {
+      await ports.jobs.update(jobId, {
+        ...(nextStage ? { stage: nextStage } : {}),
+        ...(nextMessage ? { message: nextMessage } : {}),
+      });
+    }
+
+    return c.json({ ok: true, leaseExpiresAt, ...(nextStage ? { stage: nextStage } : {}) });
   });
 
   // Stream artifact binary into ArtifactStore (R2 or LocalFS)
@@ -604,6 +637,97 @@ export function createInternalRunnerRoutes(options: {
     });
 
     return c.json({ ok: true, status: "completed", auditId: job.auditId });
+  });
+
+  return router;
+}
+
+const VALID_RELAY_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]{2,})+$/i;
+
+export function createInternalRelayRoutes(options: {
+  getCallbackSecret: (env: unknown) => string;
+  getOpenPageRankApiKey: (env: unknown) => string | undefined;
+  fetchFn?: typeof fetch;
+}) {
+  const router = new Hono();
+
+  router.post("/open-pagerank", async (c) => {
+    const { ok, rawBuf } = await verifyRunnerHmacRequest(c, options.getCallbackSecret(c.env));
+    if (!ok) return c.json({ error: "Invalid runner signature" }, 401);
+
+    let body: { domains?: unknown };
+    try {
+      body = JSON.parse(new TextDecoder().decode(rawBuf)) as { domains?: unknown };
+    } catch {
+      return c.json({ error: "Invalid JSON body" }, 400);
+    }
+
+    if (!Array.isArray(body.domains) || body.domains.length === 0 || body.domains.length > 10) {
+      return c.json({ error: "domains must be an array of 1 to 10 valid domains" }, 400);
+    }
+
+    const domains = body.domains
+      .map((d) => (typeof d === "string" ? d.trim().toLowerCase() : ""))
+      .filter((d) => VALID_RELAY_DOMAIN_RE.test(d));
+    if (domains.length === 0 || domains.length !== body.domains.length) {
+      return c.json({ error: "All domains must be valid domain names" }, 400);
+    }
+
+    const apiKey = options.getOpenPageRankApiKey(c.env)?.trim().replace(/^["']|["']$/g, "");
+    if (!apiKey) {
+      return c.json({ error: "OPEN_PAGERANK_API_KEY not configured on Worker" }, 503);
+    }
+
+    const fetchImpl = options.fetchFn ?? globalThis.fetch;
+    if (apiKey.startsWith("opr_")) {
+      const res = await edgeFetchWithTimeout(
+        "https://openpagerank.keywordseverywhere.com/v1/domains/bulk",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({ domains, include_history: true }),
+        },
+        10_000,
+        fetchImpl,
+      );
+      if (!res.ok) {
+        return c.json({ error: `Open PageRank upstream HTTP ${res.status}` }, 502);
+      }
+      const json = (await res.json()) as {
+        as_of?: string | null;
+        results?: Array<Record<string, unknown>>;
+        data?: { as_of?: string | null; results?: Array<Record<string, unknown>> };
+      };
+      return c.json({ provider: "keywordseverywhere", payload: json });
+    }
+
+    const qs = domains.map((d) => `domains[]=${encodeURIComponent(d)}`).join("&");
+    const res = await edgeFetchWithTimeout(
+      `https://openpagerank.com/api/v1.0/getPageRank?${qs}`,
+      {
+        method: "GET",
+        headers: { "API-OPR": apiKey, Accept: "application/json" },
+      },
+      10_000,
+      fetchImpl,
+    );
+    if (!res.ok) {
+      return c.json({ error: `Open PageRank upstream HTTP ${res.status}` }, 502);
+    }
+    const json = (await res.json()) as {
+      response?: Array<{
+        domain?: string;
+        status_code?: number;
+        page_rank_decimal?: number | null;
+        page_rank_integer?: number | null;
+        rank?: string | number | null;
+      }>;
+    };
+    return c.json({ provider: "domcop", payload: json });
   });
 
   return router;

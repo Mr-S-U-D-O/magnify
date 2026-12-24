@@ -48,6 +48,7 @@ export interface BrandReputationOptions {
   selectedCompetitors?: CompetitorCandidate[];
   sitemapUrlCount?: number | null;
   skipIndexQuery?: boolean;
+  preFetchedBrandSerp?: ModuleResult<SerpSearchResponse> | SerpSearchResponse | null;
 }
 
 export async function runBrandReputationRecon(
@@ -66,14 +67,28 @@ export async function runBrandReputationRecon(
     TTL_48H_MS,
     Boolean(options.bypassCache),
     async (startedAtMs) => {
+      const preFetchedNormalized: ModuleResult<SerpSearchResponse> | null =
+        options.preFetchedBrandSerp
+          ? "status" in options.preFetchedBrandSerp
+            ? options.preFetchedBrandSerp
+            : makeModuleResult<SerpSearchResponse>(
+                "serp",
+                "ok",
+                options.preFetchedBrandSerp,
+                startedAtMs,
+              )
+          : null;
+
       const [brandSerpRes, siteRes] = await Promise.all([
-        options.serpProvider.search({
-          engine: "google",
-          query: brandQuery,
-          country: options.country,
-          location: options.city,
-          bypassCache: options.bypassCache,
-        }),
+        preFetchedNormalized
+          ? Promise.resolve(preFetchedNormalized)
+          : options.serpProvider.search({
+              engine: "google",
+              query: brandQuery,
+              country: options.country,
+              location: options.city,
+              bypassCache: options.bypassCache,
+            }),
         options.skipIndexQuery
           ? Promise.resolve(null)
           : options.serpProvider

@@ -259,13 +259,14 @@ export async function executeRemoteJob(options: {
   process.env["MAGNIFY_USAGE_FILE"] = usageFile;
   const usageBefore = await loadMonthlyUsage(usageFile);
 
-  const heartbeatTimer = setInterval(() => {
+  const sendHeartbeat = (extra?: { stage?: string; message?: string }) => {
+    const payload = extra ? JSON.stringify(extra) : "{}";
     signedFetchWithRetry(
       controlPlaneUrl,
       callbackSecret,
       `/api/internal/jobs/${encodeURIComponent(jobId)}/heartbeat`,
       "POST",
-      "{}",
+      payload,
       "application/json",
       10_000,
       0,
@@ -280,7 +281,10 @@ export async function executeRemoteJob(options: {
           `[execute-job] Heartbeat error for job ${jobId}: ${err instanceof Error ? err.message : String(err)}`,
         );
       });
-  }, HEARTBEAT_INTERVAL_MS);
+  };
+
+  let lastReportedStage = "";
+  const heartbeatTimer = setInterval(() => sendHeartbeat(), HEARTBEAT_INTERVAL_MS);
   heartbeatTimer.unref();
 
   try {
@@ -382,6 +386,12 @@ export async function executeRemoteJob(options: {
         outputDir: tmpOut,
         brandingPath,
         keepBrowserOpen: false,
+        onProgress: (ev) => {
+          if (ev.stage && ev.stage !== lastReportedStage) {
+            lastReportedStage = ev.stage;
+            sendHeartbeat({ stage: ev.stage, message: ev.message });
+          }
+        },
       });
 
       const wafBlocked = finalReport.stage1.modules.browserRecon.status === "blocked";
@@ -405,6 +415,7 @@ export async function executeRemoteJob(options: {
       }
     }
 
+    sendHeartbeat({ stage: "uploading", message: "Saving reports to cloud storage" });
     await uploadAuditArtifacts(
       controlPlaneUrl,
       callbackSecret,

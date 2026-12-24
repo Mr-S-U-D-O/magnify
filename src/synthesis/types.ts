@@ -6,7 +6,9 @@ import type {
   BrandReputationData,
   CroAuditData,
   DecisionEngineResult,
+  DiscoveryDiagnostic,
   HealthScoreBreakdown,
+  LocationResolutionResult,
   ModuleStatus,
   MultiPageCrawlSummary,
   PaidAdSignalsData,
@@ -150,6 +152,8 @@ export interface VerifiedEvidenceBundle {
     waybackHistory?: WaybackHistoryData;
     v3HealthScore?: V3HealthScoreBreakdown;
     decisionEngine?: DecisionEngineResult;
+    discoveryDiagnostics?: DiscoveryDiagnostic[];
+    locationResolution?: LocationResolutionResult;
     outreachSnippets?: {
       revenueLeakSummary: string;
       quickWinFixTitle: string;

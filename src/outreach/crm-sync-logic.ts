@@ -347,6 +347,8 @@ export function buildFullAuditEvidenceSummary(
     buyerDemandNarrative: dualDossier?.buyerDemandNarrative ?? null,
     peopleAlsoAsk: (brandRep?.peopleAlsoAsk ?? []).slice(0, 6).map((q) => q.question),
     relatedSearches: (brandRep?.relatedSearches ?? []).slice(0, 8),
+    discoveryDiagnostics: report.stage1?.discoveryDiagnostics ?? [],
+    locationResolution: report.stage1?.locationResolution ?? null,
     roadmapIntro: dualDossier?.roadmapIntro ?? null,
     roadmapFixes: (dualDossier?.roadmapFixes ?? []).slice(0, 9).map((f) => ({
       priority: f.priority ?? "HIGH",

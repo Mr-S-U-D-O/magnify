@@ -1,5 +1,6 @@
 import type { AgencyBrandingConfig } from "../config/branding.js";
 import type { FullAuditReport } from "../orchestrator/full-audit.js";
+import { dedupeSecurityHeaders } from "../synthesis/evidence-packer.js";
 import type { ClientDualNarrative, ClientFixCard, VerifiedEvidenceBundle } from "../synthesis/types.js";
 import type { V3PillarKey } from "../types/audit.js";
 import type { EmbeddedVisualAssets } from "./asset-embedder.js";
@@ -177,7 +178,16 @@ export function renderFullDossierHtml(params: {
   ];
 
   const clientLcpSec = parseLcpSec(speed?.mobileLcpDisplay);
-  const comp1LcpSec = parseLcpSec(comp1?.mobileLcp.display);
+  const fasterRivals = serp.competitorMatrix
+    .filter((r) => r.role === "competitor")
+    .map((r) => ({ domain: r.domain, lcpSec: parseLcpSec(r.mobileLcp.display) }))
+    .filter((r): r is { domain: string; lcpSec: number } => r.lcpSec !== null)
+    .sort((a, b) => a.lcpSec - b.lcpSec);
+  const fastestRival = fasterRivals[0] ?? null;
+  const showRivalSpeedBar =
+    fastestRival !== null && (clientLcpSec === null || fastestRival.lcpSec < clientLcpSec);
+  const comp1LcpSec = showRivalSpeedBar ? fastestRival.lcpSec : null;
+  const comp1SpeedDomain = showRivalSpeedBar ? fastestRival.domain : null;
   const funnelSteps: FrictionFunnelStep[] = [
     {
       stage: "1. Search discovery",
@@ -242,6 +252,28 @@ export function renderFullDossierHtml(params: {
   const phase1Fixes = dual.dossier.roadmapFixes.filter((f) => f.roadmapPhase === "days_1_30");
   const phase2Fixes = dual.dossier.roadmapFixes.filter((f) => f.roadmapPhase === "days_31_60");
   const phase3Fixes = dual.dossier.roadmapFixes.filter((f) => f.roadmapPhase === "days_61_90");
+  const shownPhase1 = phase1Fixes.slice(0, 3);
+  const shownPhase2 = phase2Fixes.slice(0, 3);
+  const shownPhase3 = phase3Fixes.slice(0, 3);
+  const displayedFixes = [...shownPhase1, ...shownPhase2, ...shownPhase3];
+  const oppById = new Map((v3?.decisionEngine?.opportunities ?? []).map((o) => [o.id, o]));
+  const plottedOpportunities = displayedFixes.map((f) => {
+    const matched = oppById.get(f.id);
+    if (matched) return matched;
+    return {
+      id: f.id,
+      title: f.title,
+      pillar: "speedAndMobile" as const,
+      impactScore: f.impactScore,
+      effortScore: f.effortScore,
+      quadrant: (f.effortScore <= 4 ? "quick_win" : "major_project") as "quick_win" | "major_project",
+      roadmapPhase: f.roadmapPhase,
+      estimatedTime: f.effort,
+      evidence: f.whatWeFound,
+      clientImpact: f.whyItMatters,
+    };
+  });
+  const dedupedMissingHeaders = dedupeSecurityHeaders(sec.missingSecurityHeaders);
   const contactLine = [branding.agencyEmail, branding.agencyWebsite, branding.agencyPhone]
     .filter(Boolean)
     .map(esc)
@@ -436,7 +468,7 @@ export function renderFullDossierHtml(params: {
       <div class="grid-2" style="gap:8px;">
         <div class="card" style="padding:7px 9px;">
           <div class="section-title">Mobile load waterfall (vs. 2.5s target)</div>
-          ${renderSpeedWaterfallSvg(clientLcpSec, comp1LcpSec, comp1?.domain ?? null, branding.accentColor)}
+          ${renderSpeedWaterfallSvg(clientLcpSec, comp1LcpSec, comp1SpeedDomain, branding.accentColor)}
         </div>
         <div class="card" style="padding:7px 9px;">
           <div class="section-title">Mobile visitor journey friction</div>
@@ -630,11 +662,11 @@ export function renderFullDossierHtml(params: {
               .slice(0, 4)
               .map(
                 (r) => `<tr style="${r.role === "prospect" ? "background:#EFF6FC;font-weight:500;" : ""}">
-                  <td>${esc(r.domain)}</td>
+                  <td>${esc(r.domain)}${r.benchmarkLabel ? ` <span style="font-size:6.8px;color:#64748B;font-weight:400;">(${esc(r.benchmarkLabel)})</span>` : ""}</td>
                   <td>${r.googleRank !== null ? `#${r.googleRank}` : "Unranked"}</td>
                   <td>${esc(r.mobilePerformance.display)}</td>
                   <td>${esc(r.mobileLcp.display)}</td>
-                  <td>${esc(r.openPageRank.display)}</td>
+                  <td>${esc(r.openPageRank.display === "0.0" ? "Unindexed" : r.openPageRank.display)}</td>
                   <td>${esc(r.securityGrade.display)}</td>
                   <td>${esc(r.dmarcStatus.display)}</td>
                   <td>${esc(r.hasLocalOrOrgSchema.display)}</td>
@@ -695,8 +727,8 @@ export function renderFullDossierHtml(params: {
           <div style="font-size:8.2px;margin-bottom:4px;"><span style="font-weight:500;color:#03192A;">SPF record:</span> ${esc(sec.spfStatus ?? "Unknown")} · <span style="font-weight:500;color:#03192A;">DMARC:</span> <span style="font-weight:600;color:${sec.dmarcStatus === "enforced" ? "#15803D" : "#B91C1C"};">${esc(sec.dmarcStatus ?? "Unknown")}</span></div>
           <div style="font-size:8.2px;margin-bottom:4px;"><span style="font-weight:500;color:#03192A;">Browser security grade:</span> ${esc(sec.mdnGrade ?? "N/A")} (${sec.mdnFailedTests ?? 0} failed checks)</div>
           ${
-            sec.missingSecurityHeaders.length > 0
-              ? `<div style="font-size:7.6px;color:#475569;">Missing headers: ${esc(sec.missingSecurityHeaders.slice(0, 4).join(", "))}</div>`
+            dedupedMissingHeaders.length > 0
+              ? `<div style="font-size:7.6px;color:#475569;">Missing headers: ${esc(dedupedMissingHeaders.slice(0, 4).join(", "))}</div>`
               : ""
           }
           ${sec.recommendedDmarcRecord ? `<div class="snippet">${esc(sec.recommendedDmarcRecord)}</div>` : ""}
@@ -710,6 +742,25 @@ export function renderFullDossierHtml(params: {
           <div style="font-size:8.2px;"><span style="font-weight:500;color:#03192A;">XML sitemap:</span> ${onPage.sitemapFound ? `Found (${onPage.totalUrlsSampled ?? 0} URLs sampled)` : "Not found"}</div>
         </div>
       </div>
+
+      ${
+        (bundle.v3?.discoveryDiagnostics ?? []).length > 0
+          ? `<div class="card" style="padding:8px 10px;margin-top:8px;">
+              <div class="section-title">How Google reads your business</div>
+              ${(bundle.v3?.discoveryDiagnostics ?? [])
+                .slice(0, 4)
+                .map(
+                  (d) => `<div style="font-size:7.8px;margin-bottom:4px;line-height:1.35;">
+                    <span class="pill ${d.severity === "critical" ? "pill-critical" : "pill-high"}" style="margin-right:4px;">${esc(d.severity.toUpperCase())}</span>
+                    <span style="font-weight:600;color:#03192A;">${esc(d.clientTitle)}:</span>
+                    <span style="color:#334155;">${esc(d.verifiedEvidence)}</span>
+                    <span style="color:#0369A1;"> Fix: ${esc(d.recommendedFix)}</span>
+                  </div>`,
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
     </div>
     ${pageFooter(clientName, branding, 6)}
   </section>
@@ -784,15 +835,15 @@ export function renderFullDossierHtml(params: {
 
       <div style="display:grid;grid-template-columns:46% 52%;gap:2%;align-items:center;">
         <div class="card" style="padding:6px;">
-          ${renderImpactEffortMatrixSvg(v3?.decisionEngine?.opportunities ?? [], branding.accentColor)}
+          ${renderImpactEffortMatrixSvg(plottedOpportunities, branding.accentColor)}
         </div>
         <div class="card-band" style="padding:9px 11px;">
           <div class="section-title">Execution sequence</div>
           <p style="margin:0 0 6px 0;font-size:8.4px;color:#0F172A;">${esc(dual.dossier.roadmapIntro)}</p>
           <div style="font-size:7.8px;color:#475569;">
-            <span style="font-weight:500;color:#03192A;">Days 1–30:</span> ${phase1Fixes.length} ·
-            <span style="font-weight:500;color:#03192A;">Days 31–60:</span> ${phase2Fixes.length} ·
-            <span style="font-weight:500;color:#03192A;">Days 61–90:</span> ${phase3Fixes.length}
+            <span style="font-weight:500;color:#03192A;">Days 1–30:</span> ${shownPhase1.length} ·
+            <span style="font-weight:500;color:#03192A;">Days 31–60:</span> ${shownPhase2.length} ·
+            <span style="font-weight:500;color:#03192A;">Days 61–90:</span> ${shownPhase3.length}
           </div>
         </div>
       </div>
@@ -802,8 +853,8 @@ export function renderFullDossierHtml(params: {
           <div class="section-title" style="color:#15803D;">Days 1–30: Quick wins</div>
           <div style="display:flex;flex-direction:column;gap:5px;">
             ${
-              phase1Fixes.length > 0
-                ? phase1Fixes.slice(0, 3).map((f, i) => renderDossierFixCompact(f, i + 1, branding.accentColor)).join("")
+              shownPhase1.length > 0
+                ? shownPhase1.map((f, i) => renderDossierFixCompact(f, i + 1, branding.accentColor)).join("")
                 : `<div class="card" style="font-size:7.8px;color:#64748B;">No urgent Month 1 quick wins queued.</div>`
             }
           </div>
@@ -812,8 +863,8 @@ export function renderFullDossierHtml(params: {
           <div class="section-title" style="color:${branding.primaryDark};">Days 31–60: Core growth</div>
           <div style="display:flex;flex-direction:column;gap:5px;">
             ${
-              phase2Fixes.length > 0
-                ? phase2Fixes.slice(0, 3).map((f, i) => renderDossierFixCompact(f, phase1Fixes.length + i + 1, branding.accentColor)).join("")
+              shownPhase2.length > 0
+                ? shownPhase2.map((f, i) => renderDossierFixCompact(f, shownPhase1.length + i + 1, branding.accentColor)).join("")
                 : `<div class="card" style="font-size:7.8px;color:#64748B;">No Month 2 core projects queued.</div>`
             }
           </div>
@@ -822,8 +873,8 @@ export function renderFullDossierHtml(params: {
           <div class="section-title" style="color:#475569;">Days 61–90: Authority</div>
           <div style="display:flex;flex-direction:column;gap:5px;">
             ${
-              phase3Fixes.length > 0
-                ? phase3Fixes.slice(0, 3).map((f, i) => renderDossierFixCompact(f, phase1Fixes.length + phase2Fixes.length + i + 1, branding.accentColor)).join("")
+              shownPhase3.length > 0
+                ? shownPhase3.map((f, i) => renderDossierFixCompact(f, shownPhase1.length + shownPhase2.length + i + 1, branding.accentColor)).join("")
                 : `<div class="card" style="font-size:7.8px;color:#64748B;">Expand FAQ content and review velocity.</div>`
             }
           </div>

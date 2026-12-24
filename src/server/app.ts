@@ -37,6 +37,7 @@ import { createMicrositeRoutes } from "./routes/microsite.js";
 import { createOperatorLoginRoutes } from "./routes/operator-login.js";
 import { createOutreachApiRoutes } from "./routes/outreach-api.js";
 import {
+  createShortUnsubscribeRoutes,
   createTrackingPixelRoutes,
   createUnsubscribeRoutes,
 } from "./routes/tracking-and-unsub.js";
@@ -333,6 +334,12 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       }),
     );
 
+    app.route(
+      "/u",
+      createShortUnsubscribeRoutes({
+        getPorts: () => ports,
+      }),
+    );
     app.route(
       "/unsubscribe",
       createUnsubscribeRoutes({

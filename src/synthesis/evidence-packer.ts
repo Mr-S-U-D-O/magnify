@@ -4,6 +4,35 @@ import type { FullAuditReport } from "../orchestrator/full-audit.js";
 import type { ModuleStatus, SpeedCulprit } from "../types/audit.js";
 import type { FormattedSpeedCulprit, VerifiedEvidenceBundle } from "./types.js";
 
+const CANONICAL_SECURITY_HEADERS: Record<string, string> = {
+  "strict-transport-security": "Strict-Transport-Security",
+  "content-security-policy": "Content-Security-Policy",
+  "x-frame-options": "X-Frame-Options",
+  "x-content-type-options": "X-Content-Type-Options",
+  "referrer-policy": "Referrer-Policy",
+  "permissions-policy": "Permissions-Policy",
+};
+
+export function dedupeSecurityHeaders(headers: string[]): string[] {
+  const seen = new Map<string, string>();
+  for (const raw of headers) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.set(
+        key,
+        CANONICAL_SECURITY_HEADERS[key] ??
+          trimmed
+            .split("-")
+            .map((part) => (part ? part[0]!.toUpperCase() + part.slice(1).toLowerCase() : part))
+            .join("-"),
+      );
+    }
+  }
+  return Array.from(seen.values());
+}
+
 /**
  * Formats raw bytes into human-readable KB / MB (e.g., "37 KB", "1.4 MB").
  */
@@ -133,14 +162,15 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
   const rdap = m.rdap.status === "ok" ? m.rdap.data : null;
   const crt = m.crtSubdomains?.status === "ok" ? m.crtSubdomains.data : null;
 
-  const missingSecurityHeaders = new Set<string>();
+  const rawMissingHeaders: string[] = [];
   if (br) {
-    if (!br.headers.strictTransportSecurity) missingSecurityHeaders.add("Strict-Transport-Security");
-    if (!br.headers.contentSecurityPolicy) missingSecurityHeaders.add("Content-Security-Policy");
+    if (!br.headers.strictTransportSecurity) rawMissingHeaders.push("Strict-Transport-Security");
+    if (!br.headers.contentSecurityPolicy) rawMissingHeaders.push("Content-Security-Policy");
   }
   if (mdn?.failedHeaders) {
-    for (const h of mdn.failedHeaders) missingSecurityHeaders.add(h);
+    for (const h of mdn.failedHeaders) rawMissingHeaders.push(h);
   }
+  const missingSecurityHeaders = dedupeSecurityHeaders(rawMissingHeaders);
 
   if (report.stage2.brandReputation && report.stage2.brandReputation.status !== "ok") {
     unavailableSignals.push({
@@ -212,7 +242,7 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
       securityAndEmail: {
         mdnGrade: mdn?.grade ?? null,
         mdnFailedTests: mdn?.testsFailed ?? null,
-        missingSecurityHeaders: Array.from(missingSecurityHeaders),
+        missingSecurityHeaders,
         emailHost: dns?.emailHost ?? null,
         spfStatus: dns?.spfStatus ?? null,
         dmarcStatus: dns?.dmarcStatus ?? null,
@@ -345,6 +375,12 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
         ...(wb ? { waybackHistory: wb } : {}),
         ...(report.v3HealthScore ? { v3HealthScore: report.v3HealthScore } : {}),
         ...(report.decisionEngine ? { decisionEngine: report.decisionEngine } : {}),
+        ...(report.stage1.discoveryDiagnostics?.length
+          ? { discoveryDiagnostics: report.stage1.discoveryDiagnostics }
+          : {}),
+        ...(report.stage1.locationResolution
+          ? { locationResolution: report.stage1.locationResolution }
+          : {}),
         ...(outreachSnippets ? { outreachSnippets } : {}),
       };
     })(),

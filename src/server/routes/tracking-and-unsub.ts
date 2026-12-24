@@ -217,6 +217,50 @@ const UNSUB_SECURITY_HEADERS = {
   "X-Robots-Tag": "noindex, nofollow",
 } as const;
 
+async function executeUnsubscribe(
+  ports: StoragePorts,
+  params: {
+    operatorId: string;
+    leadId: string;
+    email: string;
+    outreachEmailId: string | null;
+  },
+): Promise<string> {
+  await ports.suppression.add(params.operatorId, {
+    entryType: "email",
+    value: params.email.toLowerCase(),
+    reason: "unsubscribed",
+    sourceOutreachEmailId: params.outreachEmailId,
+  });
+  await ports.outreach.haltLeadPendingEmails(params.leadId);
+  await transitionLeadState(ports, {
+    leadId: params.leadId,
+    toState: "unsubscribed",
+  }).catch((err) => {
+    console.warn(
+      "[unsub] transitionLeadState skipped:",
+      err instanceof Error ? err.message : String(err),
+    );
+  });
+  await ports.outreach.recordEvent({
+    outreachEmailId: params.outreachEmailId,
+    leadId: params.leadId,
+    auditId: null,
+    eventType: "unsubscribed",
+    userAgent: null,
+    ipHash: null,
+    metadataJson: JSON.stringify({ email: params.email }),
+  });
+  const safeEmail = escapeHtml(params.email);
+  return `<!doctype html><html><body style="font-family:system-ui;max-width:520px;margin:60px auto;padding:20px;"><h2>You are unsubscribed</h2><p>${safeEmail} has been removed from all future follow-ups.</p></body></html>`;
+}
+
+function renderConfirmUnsubscribeHtml(email: string, actionUrl: string): string {
+  const safeEmail = escapeHtml(email);
+  const safeAction = escapeHtml(actionUrl);
+  return `<!doctype html><html><body style="font-family:system-ui;max-width:520px;margin:60px auto;padding:20px;"><h2>Confirm unsubscribe</h2><p>Remove <strong>${safeEmail}</strong> from all future follow-ups?</p><form method="POST" action="${safeAction}"><button type="submit" style="padding:10px 18px;font-size:15px;cursor:pointer;">Confirm unsubscribe</button></form></body></html>`;
+}
+
 export function createUnsubscribeRoutes(options: {
   getPorts: (env: unknown) => StoragePorts;
   getSecret: (env: unknown) => string;
@@ -235,10 +279,8 @@ export function createUnsubscribeRoutes(options: {
       return c.text("Invalid or expired unsubscribe link.", 400, UNSUB_SECURITY_HEADERS);
     }
 
-    const safeEmail = escapeHtml(payload.email);
-    const safeAction = `/unsubscribe/${encodeURIComponent(token)}`;
     return c.html(
-      `<!doctype html><html><body style="font-family:system-ui;max-width:520px;margin:60px auto;padding:20px;"><h2>Confirm unsubscribe</h2><p>Remove <strong>${safeEmail}</strong> from all future follow-ups?</p><form method="POST" action="${safeAction}"><button type="submit" style="padding:10px 18px;font-size:15px;cursor:pointer;">Confirm unsubscribe</button></form></body></html>`,
+      renderConfirmUnsubscribeHtml(payload.email, `/unsubscribe/${encodeURIComponent(token)}`),
       200,
       UNSUB_SECURITY_HEADERS,
     );
@@ -256,38 +298,69 @@ export function createUnsubscribeRoutes(options: {
     }
 
     const ports = options.getPorts(c.env);
-    await ports.suppression.add(payload.operatorId, {
-      entryType: "email",
-      value: payload.email.toLowerCase(),
-      reason: "unsubscribed",
-      sourceOutreachEmailId: null,
-    });
-    await ports.outreach.haltLeadPendingEmails(payload.leadId);
-    await transitionLeadState(ports, {
+    const html = await executeUnsubscribe(ports, {
+      operatorId: payload.operatorId,
       leadId: payload.leadId,
-      toState: "unsubscribed",
-    }).catch((err) => {
-      console.warn(
-        "[unsub] transitionLeadState skipped:",
-        err instanceof Error ? err.message : String(err),
-      );
-    });
-    await ports.outreach.recordEvent({
+      email: payload.email,
       outreachEmailId: null,
-      leadId: payload.leadId,
-      auditId: null,
-      eventType: "unsubscribed",
-      userAgent: null,
-      ipHash: null,
-      metadataJson: JSON.stringify({ email: payload.email }),
     });
+    return c.html(html, 200, UNSUB_SECURITY_HEADERS);
+  });
 
-    const safeEmail = escapeHtml(payload.email);
+  return router;
+}
+
+export function createShortUnsubscribeRoutes(options: {
+  getPorts: (env: unknown) => StoragePorts;
+}) {
+  const router = new Hono();
+
+  async function resolveTokenTarget(ports: StoragePorts, token: string) {
+    const emailRow = await ports.outreach.getByTrackingToken(token);
+    if (!emailRow) return null;
+    const [lead, contacts] = await Promise.all([
+      ports.leads.getById(emailRow.leadId),
+      ports.leads.listContacts(emailRow.leadId),
+    ]);
+    const contact = contacts.find((ct) => ct.id === emailRow.contactId) ?? contacts[0];
+    if (!lead || !contact?.email) return null;
+    return {
+      operatorId: lead.operatorId,
+      leadId: lead.id,
+      email: contact.email,
+      outreachEmailId: emailRow.id,
+    };
+  }
+
+  router.get("/:token", async (c) => {
+    const token = c.req.param("token");
+    if (!token || token.length > 128) {
+      return c.text("Invalid or expired unsubscribe link.", 400, UNSUB_SECURITY_HEADERS);
+    }
+    const ports = options.getPorts(c.env);
+    const target = await resolveTokenTarget(ports, token);
+    if (!target) {
+      return c.text("Invalid or expired unsubscribe link.", 400, UNSUB_SECURITY_HEADERS);
+    }
     return c.html(
-      `<!doctype html><html><body style="font-family:system-ui;max-width:520px;margin:60px auto;padding:20px;"><h2>You are unsubscribed</h2><p>${safeEmail} has been removed from all future follow-ups.</p></body></html>`,
+      renderConfirmUnsubscribeHtml(target.email, `/u/${encodeURIComponent(token)}`),
       200,
       UNSUB_SECURITY_HEADERS,
     );
+  });
+
+  router.post("/:token", async (c) => {
+    const token = c.req.param("token");
+    if (!token || token.length > 128) {
+      return c.text("Invalid or expired unsubscribe link.", 400, UNSUB_SECURITY_HEADERS);
+    }
+    const ports = options.getPorts(c.env);
+    const target = await resolveTokenTarget(ports, token);
+    if (!target) {
+      return c.text("Invalid or expired unsubscribe link.", 400, UNSUB_SECURITY_HEADERS);
+    }
+    const html = await executeUnsubscribe(ports, target);
+    return c.html(html, 200, UNSUB_SECURITY_HEADERS);
   });
 
   return router;

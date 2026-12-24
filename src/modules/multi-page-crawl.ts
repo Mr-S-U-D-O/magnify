@@ -40,8 +40,11 @@ export function selectCommercialPaths(
 ): string[] {
   const candidates = new Map<string, number>();
   const addCandidate = (rawPath: string, baseScore: number) => {
-    const clean = rawPath.split("#")[0]!.split("?")[0]!.trim() || "/";
+    let clean = rawPath.split("#")[0]!.split("?")[0]!.trim() || "/";
     if (!clean.startsWith("/")) return;
+    if (/^\/(?:index\.(?:html?|php)|default\.(?:aspx?|html?))$/i.test(clean)) {
+      clean = "/";
+    }
     if (/\.(pdf|jpg|jpeg|png|webp|svg|xml|json|css|js|zip)$/i.test(clean)) return;
 
     let score = baseScore;

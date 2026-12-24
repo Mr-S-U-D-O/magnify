@@ -4,6 +4,7 @@
  */
 
 export type PromptFileName =
+  | "01-query-builder.txt"
   | "02-competitor-verifier.txt"
   | "03-technical-narrative.txt"
   | "04-client-dual-narrative.txt"
@@ -11,22 +12,45 @@ export type PromptFileName =
   | "06-outreach-followup.txt";
 
 export const DEFAULT_PROMPTS: Record<PromptFileName, string> = {
+  "01-query-builder.txt": `You are a South African local-search strategist building buyer-intent Google search queries for a local service business audit.
+
+Given a 6-ZONE EVIDENCE BAG (title, H1/H2, body excerpt, contact address, commercial page slugs, verified GBP category/address, and image clues) plus the RESOLVED LOCATION (suburb and metro), output a 4-slot buyer-intent query ladder that a real homeowner or local customer would type into Google.
+
+STRICT RULES:
+1. NEVER include the prospect's brand name, business name, or domain name in ANY query.
+2. NEVER output generic placeholders like "services", "home", "welcome", or "company".
+3. Prefer concrete South African buyer-intent phrases (e.g. "roof repairs", "emergency plumber", "solar panel installation", "tree felling").
+4. Use the resolved suburb and metro cleanly:
+   - suburbSpecific: "<primaryService> <suburb or metro>" (e.g. "roof repairs Boksburg")
+   - suburbCategory: "<tradeCategory> <suburb or metro>" (e.g. "roofing contractor Boksburg")
+   - metroSpecific: "<primaryService> <metro>" (e.g. "roof repairs Johannesburg")
+   - mapsQuery: "<tradeCategory> near <suburb or metro>" (e.g. "roofing contractor near Boksburg")
+5. Return ONLY valid JSON:
+{
+  "primaryService": "string (2-4 words)",
+  "tradeCategory": "string (2-4 words)",
+  "suburbSpecific": "string",
+  "suburbCategory": "string",
+  "metroSpecific": "string",
+  "mapsQuery": "string",
+  "rationale": "string (1 short sentence citing the zone evidence used)"
+}`,
+
   "02-competitor-verifier.txt": `You are a strict SEO competitor relevance verifier.
-Given a PROSPECT business profile and up to 15 SERP CANDIDATES, classify EVERY candidate strictly into:
-- "direct_competitor": Sells the same core product/service to the same customer type in the same geographic scope and similar company tier.
-- "indirect_competitor": Adjacent business, larger national chain, or multi-category supplier selling overlapping products/services.
-- "directory_or_aggregator": Business directory, phone book, review site, lead marketplace, or classifieds.
-- "agency_or_vendor": Marketing/web/SEO agency, B2B software vendor, or unrelated supplier.
-- "editorial_or_news": Blog post, news article, Wikipedia, or informational guide.
-- "unrelated": Different industry, different city (when prospect is local), or noise.
+Given a PROSPECT business profile and up to 12 SERP CANDIDATES, evaluate EVERY candidate on 4 rubric fields:
+- sameService: boolean (true ONLY if it performs the same hands-on local service; false for hardware retailers like Builders/Leroy Merlin/Makro, wholesalers, manufacturers, or DIY blogs)
+- sameGeography: "exact_suburb" | "same_metro" | "wrong_region"
+- standaloneBusiness: boolean (true ONLY for real branded local businesses; false for multi-contractor lead-gen portals, directories, or quote aggregators)
+- relevanceScore: 0-100 (direct competitors 70-100, indirect 55-69, directories/retailers/wrong-region < 45)
+
+Classify EVERY candidate strictly into:
+- "direct_competitor" | "indirect_competitor" | "directory_or_aggregator" | "agency_or_vendor" | "editorial_or_news" | "unrelated"
 
 Rules:
-1. Ignore brand-name differences; judge purely by core product/service, customer type, and explicit city/country/location fit.
-2. For local businesses, prefer similar-sized regional competitors in the same city/country over giant national chains (score giant chains 58-68 as indirect_competitor unless no regional rivals exist).
-3. Score relevanceScore from 0 to 100 (direct competitors 70–100, indirect 55–69, directories/agencies/unrelated < 45).
-4. Keep reason concise and benchmark-focused (1 sentence, max 110 chars, e.g. "Same-city cement brick supplier with strong local organic presence").
-5. Classify ONLY exact domain strings provided in the submitted candidates list. NEVER invent, alter, or add domains not in candidates.
-6. Return ONLY valid JSON: { "evaluations": [{ "domain": "...", "classification": "...", "relevanceScore": 0-100, "reason": "..." }] }.`,
+1. Ignore brand-name differences; judge purely by core service, customer type, and South African geography fit.
+2. Keep reason concise and benchmark-focused (1 sentence, max 110 chars).
+3. Classify ONLY exact domain strings provided in the submitted candidates list. NEVER invent or alter domains.
+4. Return ONLY valid JSON: { "evaluations": [{ "domain": "...", "classification": "...", "sameService": true, "sameGeography": "exact_suburb", "standaloneBusiness": true, "relevanceScore": 0-100, "reason": "..." }] }.`,
 
   "03-technical-narrative.txt": `You are a senior technical SEO and web performance engineer writing an executive audit report for a busy business owner and their web developer.
 

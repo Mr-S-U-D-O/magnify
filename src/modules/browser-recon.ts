@@ -294,9 +294,70 @@ export async function runBrowserRecon(
             const h1 = h1Els
               .map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim())
               .filter(Boolean);
-            const h2Count = document.querySelectorAll("h2").length;
+            const h2Nodes = Array.from(document.querySelectorAll("h2"));
+            const h2Count = h2Nodes.length;
+            const h2Texts = h2Nodes
+              .map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim())
+              .filter(Boolean)
+              .slice(0, 12);
+            const h3Texts = Array.from(document.querySelectorAll("h3"))
+              .map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim())
+              .filter(Boolean)
+              .slice(0, 12);
+
+            const addressTexts = Array.from(
+              new Set(
+                Array.from(
+                  document.querySelectorAll(
+                    'address, [itemprop*="address"], [class*="address"], [class*="location"], [id*="address"], [id*="location"]',
+                  ),
+                )
+                  .map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim())
+                  .filter((t) => t.length >= 6 && t.length <= 240),
+              ),
+            ).slice(0, 10);
+
+            const mapsEmbedUrls = Array.from(
+              new Set(
+                Array.from(
+                  document.querySelectorAll(
+                    'iframe[src*="google.com/maps"], iframe[src*="maps.google"], a[href*="google.com/maps"], a[href*="maps.app.goo.gl"], a[href*="goo.gl/maps"]',
+                  ),
+                )
+                  .map((el) => el.getAttribute("src") ?? el.getAttribute("href") ?? "")
+                  .map((u) => u.trim())
+                  .filter(Boolean),
+              ),
+            ).slice(0, 8);
+
+            const imageClues = Array.from(
+              new Set(
+                Array.from(document.querySelectorAll("img"))
+                  .slice(0, 20)
+                  .flatMap((img) => {
+                    const clues: string[] = [];
+                    const alt = (img.getAttribute("alt") ?? "").replace(/\s+/g, " ").trim();
+                    if (alt.length >= 3 && alt.length <= 120) clues.push(alt);
+                    const src = (img.getAttribute("src") ?? "").split("?")[0] ?? "";
+                    const file = src.split("/").pop()?.replace(/\.[a-z0-9]{2,5}$/i, "") ?? "";
+                    const cleanFile = file.replace(/[-_]+/g, " ").trim();
+                    if (cleanFile.length >= 4 && cleanFile.length <= 80 && !/^\d+$/.test(cleanFile)) {
+                      clues.push(cleanFile);
+                    }
+                    return clues;
+                  }),
+              ),
+            ).slice(0, 15);
+
+            const mainRoot =
+              document.querySelector('main, [role="main"], article') ?? document.body;
+            const mainBodyExcerpt = (mainRoot?.textContent ?? "")
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 1500);
 
             const schemaTypes: string[] = [];
+            const jsonLdRawAddresses: Array<Record<string, unknown>> = [];
             const jsonLdScripts = Array.from(
               document.querySelectorAll('script[type="application/ld+json"]'),
             );
@@ -314,11 +375,20 @@ export async function runBrowserRecon(
                   }
                   const obj = node as Record<string, unknown>;
                   const t = obj["@type"];
+                  const isPostal =
+                    t === "PostalAddress" ||
+                    (Array.isArray(t) && t.includes("PostalAddress"));
+                  if (isPostal) {
+                    jsonLdRawAddresses.push(obj);
+                  }
                   if (typeof t === "string") schemaTypes.push(t);
                   else if (Array.isArray(t)) {
                     for (const v of t) {
                       if (typeof v === "string") schemaTypes.push(v);
                     }
+                  }
+                  if (obj["address"] && typeof obj["address"] === "object") {
+                    stack.push(obj["address"]);
                   }
                   if (obj["@graph"]) stack.push(obj["@graph"]);
                 }
@@ -352,6 +422,13 @@ export async function runBrowserRecon(
               hasViewportMeta: Boolean(viewportEl),
               h1,
               h2Count,
+              h2Texts,
+              h3Texts,
+              addressTexts,
+              mapsEmbedUrls,
+              imageClues,
+              jsonLdRawAddresses: jsonLdRawAddresses.slice(0, 6),
+              mainBodyExcerpt,
               schemaTypes: Array.from(new Set(schemaTypes)),
               rawNavLinks,
               socialLinks,
@@ -394,6 +471,13 @@ export async function runBrowserRecon(
             h1: dom.h1,
             h1Count: dom.h1.length,
             h2Count: dom.h2Count,
+            h2Texts: dom.h2Texts,
+            h3Texts: dom.h3Texts,
+            addressTexts: dom.addressTexts,
+            mapsEmbedUrls: dom.mapsEmbedUrls,
+            imageClues: dom.imageClues,
+            jsonLdRawAddresses: dom.jsonLdRawAddresses,
+            mainBodyExcerpt: dom.mainBodyExcerpt,
             hasViewportMeta: dom.hasViewportMeta,
             brokenAssetCount,
             hasMixedContent,

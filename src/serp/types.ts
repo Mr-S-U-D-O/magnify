@@ -15,9 +15,14 @@ export interface SerpLocalPackEntry {
   position: number;
   title: string;
   domain?: string;
+  website?: string;
+  address?: string;
+  category?: string;
   rating?: number;
   reviews?: number;
 }
+
+export type SerpLocalPackItem = SerpLocalPackEntry;
 
 export interface SerpKnowledgeGraph {
   title?: string;
@@ -67,20 +72,35 @@ export interface SerpSearchParams {
   bypassCache?: boolean;
 }
 
+export type SerpSearchOptions = SerpSearchParams;
+
 export interface SerpProvider {
   readonly name: string;
   search(params: SerpSearchParams): Promise<ModuleResult<SerpSearchResponse>>;
+  searchPlaces?(
+    query: string,
+    opts?: { gl?: string; location?: string; bypassCache?: boolean },
+  ): Promise<SerpLocalPackItem[]>;
+}
+
+export interface AdaptiveQueryLadder {
+  suburbSpecific: string;
+  suburbCategory: string;
+  metroSpecific: string;
+  mapsQuery: string;
 }
 
 export interface TargetQueryInfo {
   query: string;
   primaryQuery: string;
   queriesUsed: string[];
+  queryLadder?: AdaptiveQueryLadder;
+  tradeCategory?: string;
   businessScope: ResolvedBusinessScope;
   requestedScope: BusinessScope;
   country: string;
   city?: string;
-  source: "user" | "inferred_heuristic";
+  source: "user" | "gemini_evidence" | "inferred_taxonomy" | "inferred_heuristic";
   confidence: "high" | "medium" | "low";
   rationale: string;
 }
@@ -99,6 +119,13 @@ export interface CompetitorCandidate {
   googleRank: number | null;
   bingRank: number | null;
   selectionSource: "serp" | "manual";
+  source?: "local_pack" | "paid_ad" | "organic";
+  gbpRating?: number | null;
+  gbpReviews?: number | null;
+  geoTier?: "suburb" | "metro";
+  benchmarkLabel?: string | null;
+  commercialThreatScore?: number;
+  winningDimensions?: string[];
   relevanceScore?: number;
   classification?: CompetitorClassification;
   relevanceReason?: string;

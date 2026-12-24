@@ -190,13 +190,25 @@ describe("Phase 7B — Worker scheduled() Cron & Deploy Gate", () => {
   });
 
   it("runPreflightChecks({ strictDeploy: true }) fails on REPLACE_WITH_D1_DATABASE_ID while default passes with warning", async () => {
-    const defaultRes = await runPreflightChecks();
-    expect(defaultRes.passed).toBe(true);
-    expect(defaultRes.warnings.some((w) => w.includes("REPLACE_WITH_D1_DATABASE_ID"))).toBe(true);
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "magnify-preflight-"));
+    try {
+      const realWrangler = JSON.parse(
+        await fsp.readFile(path.resolve(process.cwd(), "wrangler.jsonc"), "utf-8"),
+      ) as { d1_databases: Array<{ database_id?: string }> };
+      realWrangler.d1_databases[0]!.database_id = "REPLACE_WITH_D1_DATABASE_ID";
+      await fsp.writeFile(path.join(tmp, "wrangler.jsonc"), JSON.stringify(realWrangler, null, 2));
+      await fsp.cp(path.resolve(process.cwd(), "migrations"), path.join(tmp, "migrations"), { recursive: true });
 
-    const strictRes = await runPreflightChecks({ strictDeploy: true });
-    expect(strictRes.passed).toBe(false);
-    expect(strictRes.errors.some((e) => e.includes("REPLACE_WITH_D1_DATABASE_ID"))).toBe(true);
+      const defaultRes = await runPreflightChecks({ cwd: tmp });
+      expect(defaultRes.wranglerValid).toBe(true);
+      expect(defaultRes.warnings.some((w) => w.includes("REPLACE_WITH_D1_DATABASE_ID"))).toBe(true);
+
+      const strictRes = await runPreflightChecks({ cwd: tmp, strictDeploy: true });
+      expect(strictRes.passed).toBe(false);
+      expect(strictRes.errors.some((e) => e.includes("REPLACE_WITH_D1_DATABASE_ID"))).toBe(true);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
+    }
   });
 
   it("createLocalStoragePorts is idempotent across repeated startups on the same SQLite DB", async () => {

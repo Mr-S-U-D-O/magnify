@@ -507,7 +507,7 @@ describe("Phase 4 Deliverables, Guards, Gemini, PDFs & Microsite", () => {
     expect(bundle.v3?.accessibilityDetail?.criticalCount).toBe(1);
     expect(bundle.v3?.accessibilityDetail?.seriousCount).toBe(2);
     expect(bundle.verifiedFacts.securityAndEmail.missingSecurityHeaders).toContain(
-      "content-security-policy",
+      "Content-Security-Policy",
     );
 
     const dual = buildDeterministicDualNarrative(bundle);

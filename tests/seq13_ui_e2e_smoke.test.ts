@@ -445,7 +445,9 @@ describe("Seq13 — Complete Anti-Slop SPA & Playwright UI E2E Smoke", () => {
     await page.waitForSelector("[data-sup-del]");
     expect(await page.textContent("#sup-list")).toContain("blocked-test.co.za");
     await page.click("[data-sup-del]");
-    await page.waitForTimeout(150);
+    await page.waitForFunction(
+      () => !document.querySelector("#sup-list")?.textContent?.includes("blocked-test.co.za"),
+    );
     expect(await page.textContent("#sup-list")).not.toContain("blocked-test.co.za");
 
     expect(api404s).toEqual([]);

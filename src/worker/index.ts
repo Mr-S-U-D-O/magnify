@@ -3,11 +3,15 @@ import { bodyLimit } from "hono/body-limit";
 import { createCloudflareStoragePorts } from "../adapters/cloudflare/d1-repositories.js";
 import { createOperatorAuthMiddleware } from "../server/middleware/operator-auth.js";
 import { createGmailOAuthRoutes } from "../server/routes/gmail-oauth.js";
-import { createInternalRunnerRoutes } from "../server/routes/internal-runner.js";
+import {
+  createInternalRelayRoutes,
+  createInternalRunnerRoutes,
+} from "../server/routes/internal-runner.js";
 import { createMicrositeRoutes } from "../server/routes/microsite.js";
 import { createOperatorLoginRoutes } from "../server/routes/operator-login.js";
 import { createOutreachApiRoutes } from "../server/routes/outreach-api.js";
 import {
+  createShortUnsubscribeRoutes,
   createTrackingPixelRoutes,
   createUnsubscribeRoutes,
 } from "../server/routes/tracking-and-unsub.js";
@@ -121,6 +125,14 @@ export function createWorkerApp() {
     }),
   );
 
+  app.route(
+    "/api/internal/relay",
+    createInternalRelayRoutes({
+      getCallbackSecret: (env) => (env as WorkerEnv).RUNNER_CALLBACK_SECRET ?? "",
+      getOpenPageRankApiKey: (env) => (env as WorkerEnv).OPEN_PAGERANK_API_KEY,
+    }),
+  );
+
   // Public capability routes
   app.route(
     "/t/o",
@@ -130,6 +142,12 @@ export function createWorkerApp() {
     }),
   );
 
+  app.route(
+    "/u",
+    createShortUnsubscribeRoutes({
+      getPorts: (env) => createCloudflareStoragePorts(env as WorkerEnv),
+    }),
+  );
   app.route(
     "/unsubscribe",
     createUnsubscribeRoutes({

@@ -275,7 +275,7 @@ export const DASHBOARD_SHEET_TABLE_JS = `
                 '<th>Domain / website</th>' +
                 '<th>Company</th>' +
                 '<th>Contact name</th>' +
-                '<th>Contact email</th>' +
+                '<th class="col-cemail">Contact email</th>' +
                 '<th class="num">Score</th>' +
                 '<th>ICP</th>' +
                 '<th class="col-ai">Accuracy</th>' +
@@ -418,10 +418,10 @@ export const DASHBOARD_SHEET_TABLE_JS = `
           ? '<input class="gsheet-cell-input" data-edit-cname="' + esc(l.id) + '" data-contact-id="' + esc(c.id) + '" value="' + esc(c.fullName || c.firstName || '') + '" placeholder="Contact name..." />'
           : '<input class="gsheet-cell-input" data-new-cname="' + esc(l.id) + '" placeholder="Name..." />') +
       '</td>' +
-      '<td>' +
+      '<td class="col-cemail">' +
         (c
-          ? '<div style="display:flex;gap:4px"><input class="gsheet-cell-input mono" data-edit-cemail="' + esc(l.id) + '" data-contact-id="' + esc(c.id) + '" value="' + esc(c.email) + '" /><button type="button" class="gsheet-btn" data-update-contact="' + esc(l.id) + '" data-contact-id="' + esc(c.id) + '">Save</button></div>'
-          : '<div style="display:flex;gap:4px"><input class="gsheet-cell-input mono" data-new-cemail="' + esc(l.id) + '" placeholder="email@domain..." /><button type="button" class="gsheet-btn" data-save-contact="' + esc(l.id) + '">Save</button></div>') +
+          ? '<div style="display:flex;gap:4px;align-items:center"><input class="gsheet-cell-input gsheet-cemail-input mono" data-edit-cemail="' + esc(l.id) + '" data-contact-id="' + esc(c.id) + '" value="' + esc(c.email) + '" /><button type="button" class="gsheet-btn" data-update-contact="' + esc(l.id) + '" data-contact-id="' + esc(c.id) + '">Save</button></div>'
+          : '<div style="display:flex;gap:4px;align-items:center"><input class="gsheet-cell-input gsheet-cemail-input mono" data-new-cemail="' + esc(l.id) + '" placeholder="email@domain..." /><button type="button" class="gsheet-btn" data-save-contact="' + esc(l.id) + '">Save</button></div>') +
       '</td>' +
       '<td class="num mono">' + (scoreVal != null ? '<span class="badge ' + scoreClass(scoreVal) + '">' + scoreVal + '</span>' : '—') + '</td>' +
       '<td><span class="badge badge-neutral">' + esc(icpTier) + '</span></td>' +
@@ -929,11 +929,14 @@ export const DASHBOARD_SHEET_TABLE_JS = `
     document.querySelectorAll('[data-save-contact]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const leadId = btn.getAttribute('data-save-contact');
-        const nameInp = document.querySelector('[data-new-cname="' + leadId + '"]');
-        const emailInp = document.querySelector('[data-new-cemail="' + leadId + '"]');
+        const tr = btn.closest('tr');
+        const nameInp = tr ? tr.querySelector('[data-new-cname]') : null;
+        const emailInp = tr ? tr.querySelector('[data-new-cemail]') : null;
         const email = emailInp ? emailInp.value.trim() : '';
         if (!email) { showToast('Enter a valid email'); return; }
         btn.disabled = true;
+        btn.textContent = 'Saving...';
+        let savedOk = false;
         try {
           const res = await apiFetch('/api/leads/' + encodeURIComponent(leadId) + '/contacts', {
             method: 'POST',
@@ -945,14 +948,22 @@ export const DASHBOARD_SHEET_TABLE_JS = `
             }),
           });
           if (res.ok) {
+            savedOk = true;
+            btn.classList.add('is-saved');
+            btn.textContent = 'Saved';
             showToast('Contact saved');
-            renderSheetView();
+            setTimeout(() => renderSheetView(), 900);
           } else {
             const err = await res.json().catch(() => ({}));
             showToast(err.error || 'Invalid email');
           }
+        } catch {
+          showToast('Network error saving contact');
         } finally {
-          btn.disabled = false;
+          if (!savedOk) {
+            btn.disabled = false;
+            btn.textContent = 'Save';
+          }
         }
       });
     });
@@ -961,11 +972,13 @@ export const DASHBOARD_SHEET_TABLE_JS = `
       btn.addEventListener('click', async () => {
         const leadId = btn.getAttribute('data-update-contact');
         const contactId = btn.getAttribute('data-contact-id');
-        const nameInp = document.querySelector('[data-edit-cname="' + leadId + '"]');
-        const emailInp = document.querySelector('[data-edit-cemail="' + leadId + '"]');
+        const tr = btn.closest('tr');
+        const nameInp = tr ? tr.querySelector('[data-edit-cname]') : null;
+        const emailInp = tr ? tr.querySelector('[data-edit-cemail]') : null;
         const email = emailInp ? emailInp.value.trim() : '';
         if (!email) { showToast('Enter a valid email'); return; }
         btn.disabled = true;
+        btn.textContent = 'Saving...';
         try {
           const res = await apiFetch('/api/leads/' + encodeURIComponent(leadId) + '/contacts/' + encodeURIComponent(contactId), {
             method: 'PATCH',
@@ -976,14 +989,24 @@ export const DASHBOARD_SHEET_TABLE_JS = `
             }),
           });
           if (res.ok) {
-            showToast('Contact updated');
-            renderSheetView();
+            btn.classList.add('is-saved');
+            btn.textContent = 'Saved';
+            showToast('Contact saved');
+            setTimeout(() => {
+              btn.classList.remove('is-saved');
+              btn.textContent = 'Save';
+              btn.disabled = false;
+            }, 1500);
           } else {
             const err = await res.json().catch(() => ({}));
             showToast(err.error || 'Could not update contact');
+            btn.disabled = false;
+            btn.textContent = 'Save';
           }
-        } finally {
+        } catch {
+          showToast('Network error updating contact');
           btn.disabled = false;
+          btn.textContent = 'Save';
         }
       });
     });

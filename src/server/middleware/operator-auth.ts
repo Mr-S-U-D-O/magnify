@@ -199,7 +199,7 @@ function renderOperatorSignInHtml(): string {
 </html>`;
 }
 
-const PUBLIC_PREFIXES = ["/t/o/", "/r/", "/unsubscribe/", "/auth/google/"];
+const PUBLIC_PREFIXES = ["/t/o/", "/r/", "/u/", "/unsubscribe/", "/auth/google/"];
 const INTERNAL_RUNNER_PREFIX = "/api/internal/jobs/";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 

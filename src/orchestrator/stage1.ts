@@ -11,6 +11,7 @@ import { runSitemapAiReadiness } from "../modules/sitemap-ai-readiness.js";
 import { runUxCroBrand } from "../modules/ux-cro-brand.js";
 import { runVisualCapture } from "../modules/visual-capture.js";
 import { runWaybackHistory } from "../modules/wayback-history.js";
+import { analyzeSiteHygieneAndBuildEvidenceBag } from "../analysis/site-hygiene-detector.js";
 import { computeHealthScore, computeV3HealthScore } from "../scoring/health-score.js";
 import type {
   ModuleResult,
@@ -190,6 +191,16 @@ export async function runStage1Recon(
 
     const healthScore = computeHealthScore(modules);
     const v3HealthScore = computeV3HealthScore({ modules });
+    const { evidenceBag, discoveryDiagnostics } = analyzeSiteHygieneAndBuildEvidenceBag({
+      target,
+      browserRecon: browserRecon.data,
+      multiPageCrawl: multiPageCrawl.data,
+      phones: contactDiscovery.data?.phones ?? [],
+      capturedPages: Array.from(capturedHtmlPages.entries()).map(([url, html]) => ({
+        url,
+        html,
+      })),
+    });
 
     return {
       schemaVersion: "1.0.0",
@@ -199,6 +210,8 @@ export async function runStage1Recon(
       healthScore,
       v3HealthScore,
       modules,
+      evidenceBag,
+      discoveryDiagnostics,
     };
   } finally {
     if (!options.keepBrowserOpen) {

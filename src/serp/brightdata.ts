@@ -17,6 +17,11 @@ import type {
 const SOURCE = "serpBrightData";
 const GOOGLE_TIMEOUT_MS = 25_000;
 const BING_TIMEOUT_MS = 35_000;
+const RETRY_BACKOFF_MS = 1500;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 interface BrightDataOrganicItem {
   rank?: number;
@@ -33,6 +38,9 @@ interface BrightDataLocalItem {
   name?: string;
   website?: string;
   link?: string;
+  address?: string;
+  category?: string;
+  type?: string;
   rating?: number;
   reviews_cnt?: number;
   reviews?: number;
@@ -122,6 +130,9 @@ export function normalizeBrightDataResponse(
       position: typeof item.rank === "number" ? item.rank : idx + 1,
       title: item.title ?? item.name ?? "",
       domain: site ? extractDomain(site) : undefined,
+      website: site,
+      address: item.address,
+      category: item.category ?? item.type,
       rating: typeof item.rating === "number" ? item.rating : undefined,
       reviews:
         typeof item.reviews_cnt === "number"
@@ -240,36 +251,60 @@ export class BrightDataSerpProvider implements SerpProvider {
             : `https://www.bing.com/search?q=${encodeURIComponent(qWithLoc)}&cc=${encodeURIComponent(params.country)}&count=20&brd_json=1`;
 
         const timeoutMs = params.engine === "bing" ? BING_TIMEOUT_MS : GOOGLE_TIMEOUT_MS;
-        await recordApiUsage("brightDataSerp", 1).catch(() => {});
-        const res = await fetchWithTimeout(
-          "https://api.brightdata.com/request",
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${apiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              zone,
-              url: targetUrl,
-              format: "raw",
-            }),
-          },
-          timeoutMs,
-        );
+        let lastStatus: number | undefined;
+        let lastReason = `Bright Data SERP (${params.engine}) failed`;
 
-        if (!res.ok) {
-          return makeModuleResult<SerpSearchResponse>(SOURCE, "error", null, startedAtMs, {
-            httpStatus: res.status,
-            reason: `Bright Data SERP (${params.engine}) returned HTTP ${res.status}`,
-          });
+        for (let attempt = 0; attempt <= 1; attempt++) {
+          await recordApiUsage("brightDataSerp", 1).catch(() => {});
+          try {
+            const res = await fetchWithTimeout(
+              "https://api.brightdata.com/request",
+              {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${apiKey}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  zone,
+                  url: targetUrl,
+                  format: "raw",
+                }),
+              },
+              timeoutMs,
+            );
+            lastStatus = res.status;
+
+            if ((res.status === 429 || res.status >= 500) && attempt === 0) {
+              await sleep(RETRY_BACKOFF_MS);
+              continue;
+            }
+
+            if (!res.ok) {
+              return makeModuleResult<SerpSearchResponse>(SOURCE, "error", null, startedAtMs, {
+                httpStatus: res.status,
+                reason: `Bright Data SERP (${params.engine}) returned HTTP ${res.status}`,
+              });
+            }
+
+            const raw = (await res.json()) as BrightDataPayload;
+            const normalized = normalizeBrightDataResponse(raw, params);
+
+            return makeModuleResult<SerpSearchResponse>(SOURCE, "ok", normalized, startedAtMs, {
+              httpStatus: 200,
+            });
+          } catch (err) {
+            lastReason = err instanceof Error ? err.message : String(err);
+            if (attempt === 0) {
+              await sleep(RETRY_BACKOFF_MS);
+              continue;
+            }
+          }
         }
 
-        const raw = (await res.json()) as BrightDataPayload;
-        const normalized = normalizeBrightDataResponse(raw, params);
-
-        return makeModuleResult<SerpSearchResponse>(SOURCE, "ok", normalized, startedAtMs, {
-          httpStatus: 200,
+        return makeModuleResult<SerpSearchResponse>(SOURCE, "error", null, startedAtMs, {
+          httpStatus: lastStatus,
+          reason: lastReason,
         });
       },
     );

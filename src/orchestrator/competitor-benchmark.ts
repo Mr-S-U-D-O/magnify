@@ -72,6 +72,11 @@ export interface CompetitorMatrixRow {
   relevanceScore?: number;
   classification?: CompetitorClassification;
   relevanceReason?: string;
+  geoTier?: "suburb" | "metro";
+  benchmarkLabel?: string | null;
+  commercialThreatScore?: number;
+  winningDimensions?: string[];
+  source?: "local_pack" | "paid_ad" | "organic";
   mobilePerformance: MatrixField<number>;
   mobileLcp: MatrixField<string>;
   openPageRank: MatrixField<number>;
@@ -118,6 +123,11 @@ function buildRowFromModules(params: {
   relevanceScore?: number;
   classification?: CompetitorClassification;
   relevanceReason?: string;
+  geoTier?: "suburb" | "metro";
+  benchmarkLabel?: string | null;
+  commercialThreatScore?: number;
+  winningDimensions?: string[];
+  source?: "local_pack" | "paid_ad" | "organic";
   browserRecon: ModuleResult<BrowserReconData>;
   pagespeed: ModuleResult<PageSpeedData>;
   sitemapAiReadiness: ModuleResult<SitemapAiReadinessData>;
@@ -142,6 +152,13 @@ function buildRowFromModules(params: {
     ...(params.relevanceScore !== undefined ? { relevanceScore: params.relevanceScore } : {}),
     ...(params.classification ? { classification: params.classification } : {}),
     ...(params.relevanceReason ? { relevanceReason: params.relevanceReason } : {}),
+    ...(params.geoTier ? { geoTier: params.geoTier } : {}),
+    ...(params.benchmarkLabel !== undefined ? { benchmarkLabel: params.benchmarkLabel } : {}),
+    ...(params.commercialThreatScore !== undefined
+      ? { commercialThreatScore: params.commercialThreatScore }
+      : {}),
+    ...(params.winningDimensions ? { winningDimensions: params.winningDimensions } : {}),
+    ...(params.source ? { source: params.source } : {}),
     mobilePerformance: {
       value: mobPerf,
       display: mobPerf !== null ? `${mobPerf}/100` : naDisplay(psi.status),
@@ -154,9 +171,12 @@ function buildRowFromModules(params: {
     },
     openPageRank: {
       value: params.openPageRankData ? params.openPageRankData.pageRankDecimal : null,
-      display: params.openPageRankData
-        ? params.openPageRankData.pageRankDecimal.toFixed(1)
-        : naDisplay(params.openPageRankStatus, "opr"),
+      display:
+        params.openPageRankData && params.openPageRankData.pageRankDecimal > 0
+          ? params.openPageRankData.pageRankDecimal.toFixed(1)
+          : params.openPageRankStatus === "ok"
+            ? "Unindexed"
+            : naDisplay(params.openPageRankStatus, "opr"),
       status: params.openPageRankData ? "ok" : params.openPageRankStatus,
     },
     referringDomains: params.openPageRankData?.referringDomains ?? null,
@@ -379,6 +399,11 @@ export async function benchmarkCompetitors(params: {
       relevanceScore: b.candidate.relevanceScore,
       classification: b.candidate.classification,
       relevanceReason: b.candidate.relevanceReason,
+      geoTier: b.candidate.geoTier,
+      benchmarkLabel: b.candidate.benchmarkLabel,
+      commercialThreatScore: b.candidate.commercialThreatScore,
+      winningDimensions: b.candidate.winningDimensions,
+      source: b.candidate.source,
       browserRecon: b.browserRecon,
       pagespeed: b.pagespeed,
       sitemapAiReadiness: b.sitemapAiReadiness,

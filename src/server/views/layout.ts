@@ -121,9 +121,16 @@ export const DASHBOARD_LAYOUT_HTML = `
   </dialog>
 
   <div class="floating-job-pill" id="floating-job-pill" hidden>
-    <span class="dot dot-warn" id="fjp-dot"></span>
-    <span id="fjp-text">Running audit...</span>
-    <a href="#/sheet" id="fjp-link" hidden>Open audit</a>
+    <div class="fjp-top">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0">
+        <span class="dot dot-warn" id="fjp-dot"></span>
+        <span class="fjp-title" id="fjp-title">Running audit</span>
+      </div>
+      <span class="mono fjp-timer" id="fjp-timer">0:00</span>
+    </div>
+    <div class="fjp-stage" id="fjp-stage">Waiting for runner</div>
+    <div class="fjp-bar" id="fjp-bar"><div class="fjp-bar-fill" id="fjp-bar-fill" style="width:12%"></div></div>
+    <a href="#/sheet" id="fjp-link" class="fjp-link" hidden>Open audit</a>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>

@@ -5,6 +5,7 @@ import type {
   OpenPageRankData,
 } from "../types/audit.js";
 import { getCached, setCached, TTL_72H_MS } from "../utils/cache.js";
+import { signRunnerPayload } from "../utils/hmac.js";
 import { fetchWithTimeout, makeModuleResult, runWithCacheAndIsolation } from "../utils/http.js";
 import { recordApiUsage } from "../utils/usage-tracker.js";
 
@@ -112,7 +113,13 @@ export type FetchOpenPageRankBulkResult =
  */
 export async function fetchOpenPageRank(
   domains: string[],
-  options: { bypassCache?: boolean; cacheDir?: string } = {},
+  options: {
+    bypassCache?: boolean;
+    cacheDir?: string;
+    relayUrl?: string;
+    relaySecret?: string;
+    fetchFn?: typeof fetch;
+  } = {},
 ): Promise<FetchOpenPageRankBulkResult> {
   const apiKey = process.env["OPEN_PAGERANK_API_KEY"]?.trim().replace(/^["']|["']$/g, "");
   if (!apiKey) {
@@ -153,62 +160,140 @@ export async function fetchOpenPageRank(
     return { status: "ok", entries: cachedEntries, notFoundDomains };
   }
 
-  const res = await fetchWithTimeout(
-    BULK_ENDPOINT,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({
-        domains: toFetch,
-        include_history: true,
-      }),
-    },
-    TIMEOUT_MS,
-  );
+  const doFetch = options.fetchFn ?? fetch;
+  const res = options.fetchFn
+    ? await doFetch(BULK_ENDPOINT, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          domains: toFetch,
+          include_history: true,
+        }),
+      })
+    : await fetchWithTimeout(
+        BULK_ENDPOINT,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            domains: toFetch,
+            include_history: true,
+          }),
+        },
+        TIMEOUT_MS,
+      );
 
-  if (res.status === 401) {
-    return {
-      status: "error",
-      httpStatus: 401,
-      reason:
-        "Open Page Rank 401: Invalid key — use an opr_live_... key from Keywords Everywhere Open Page Rank tab",
-    };
+  let json: OpenPageRankBulkResponse | null = null;
+
+  if ((res.status === 403 || res.status === 429) && (options.relayUrl || process.env["MAGNIFY_CONTROL_PLANE_URL"]) && (options.relaySecret || process.env["RUNNER_CALLBACK_SECRET"])) {
+    const baseUrl = (options.relayUrl ?? process.env["MAGNIFY_CONTROL_PLANE_URL"] ?? "").trim().replace(/\/+$/, "");
+    const secret = (options.relaySecret ?? process.env["RUNNER_CALLBACK_SECRET"] ?? "").trim();
+    if (baseUrl && secret) {
+      const relayPath = "/api/internal/relay/open-pagerank";
+      const relayUrl = `${baseUrl}${relayPath}`;
+      const bodyStr = JSON.stringify({ domains: toFetch.slice(0, 10) });
+      const bodyBytes = new TextEncoder().encode(bodyStr);
+      const ts = Math.floor(Date.now() / 1000);
+      const sig = await signRunnerPayload(secret, ts, "POST", relayPath, bodyBytes);
+      const relayRes = options.fetchFn
+        ? await doFetch(relayUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-magnify-timestamp": String(ts),
+              "x-magnify-signature": sig,
+            },
+            body: bodyStr,
+          })
+        : await fetchWithTimeout(
+            relayUrl,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "x-magnify-timestamp": String(ts),
+                "x-magnify-signature": sig,
+              },
+              body: bodyStr,
+            },
+            TIMEOUT_MS,
+          );
+      if (relayRes.ok) {
+        const relayJson = (await relayRes.json()) as {
+          provider?: "keywordseverywhere" | "domcop";
+          payload?: OpenPageRankBulkResponse & {
+            response?: Array<{
+              domain?: string;
+              status_code?: number;
+              page_rank_decimal?: number | null;
+              rank?: string | number | null;
+            }>;
+          };
+        };
+        if (relayJson.provider === "domcop" && Array.isArray(relayJson.payload?.response)) {
+          json = {
+            results: relayJson.payload.response.map((r) => ({
+              domain: r.domain,
+              found: typeof r.page_rank_decimal === "number" && r.status_code === 200,
+              open_page_rank: r.page_rank_decimal ?? null,
+              rank: r.rank ?? null,
+            })),
+          };
+        } else if (relayJson.payload) {
+          json = relayJson.payload;
+        }
+      }
+    }
   }
-  if (res.status === 403) {
-    if (isDynamicIpRunner()) {
+
+  if (!json) {
+    if (res.status === 401) {
       return {
-        status: "skipped",
+        status: "error",
+        httpStatus: 401,
         reason:
-          "Open Page Rank 403 (IP mismatch) skipped on dynamic-IP cloud runner",
+          "Open Page Rank 401: Invalid key — use an opr_live_... key from Keywords Everywhere Open Page Rank tab",
       };
     }
-    return {
-      status: "error",
-      httpStatus: 403,
-      reason:
-        "Open Page Rank 403 (IP mismatch): Your current public IPv4 does not match the IP saved in Keywords Everywhere -> Open Page Rank",
-    };
+    if (res.status === 403) {
+      if (isDynamicIpRunner()) {
+        return {
+          status: "skipped",
+          reason:
+            "Open Page Rank 403 (IP mismatch) skipped on dynamic-IP cloud runner",
+        };
+      }
+      return {
+        status: "error",
+        httpStatus: 403,
+        reason:
+          "Open Page Rank 403 (IP mismatch): Your current public IPv4 does not match the IP saved in Keywords Everywhere -> Open Page Rank",
+      };
+    }
+    if (res.status === 429) {
+      return {
+        status: "error",
+        httpStatus: 429,
+        reason: "Open Page Rank 429: Rate limit or monthly quota reached",
+      };
+    }
+    if (!res.ok) {
+      return {
+        status: "error",
+        httpStatus: res.status,
+        reason: `Open Page Rank returned HTTP ${res.status}`,
+      };
+    }
+    json = (await res.json()) as OpenPageRankBulkResponse;
   }
-  if (res.status === 429) {
-    return {
-      status: "error",
-      httpStatus: 429,
-      reason: "Open Page Rank 429: Rate limit or monthly quota reached",
-    };
-  }
-  if (!res.ok) {
-    return {
-      status: "error",
-      httpStatus: res.status,
-      reason: `Open Page Rank returned HTTP ${res.status}`,
-    };
-  }
-
-  const json = (await res.json()) as OpenPageRankBulkResponse;
   const rows = json.data?.results ?? json.results ?? [];
   const asOf = json.data?.as_of ?? json.as_of ?? null;
 

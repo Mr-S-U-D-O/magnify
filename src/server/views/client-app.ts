@@ -378,6 +378,55 @@ export const DASHBOARD_CLIENT_JS = `
   const activeJobPollers = new Map();
   const activeJobsMap = new Map();
 
+  const STAGE_LABELS = {
+    queued: 'Waiting for runner',
+    dispatched: 'Waiting for runner',
+    stage1_recon: 'Crawling site & screenshots',
+    stage2_serp: 'Finding local competitors',
+    stage3_benchmark: 'Benchmarking rivals',
+    stage4_synthesis: 'Writing brief & building PDFs',
+    uploading: 'Saving reports',
+    completed: 'Audit complete',
+    failed: 'Audit failed',
+  };
+  const STAGE_PCT = {
+    queued: 12,
+    dispatched: 16,
+    stage1_recon: 34,
+    stage2_serp: 54,
+    stage3_benchmark: 72,
+    stage4_synthesis: 88,
+    uploading: 95,
+    completed: 100,
+    failed: 100,
+  };
+  let fjpElapsedTimer = null;
+  let fjpActiveJobId = null;
+
+  function resolveJobDomain(job) {
+    if (!job) return '';
+    if (job.domain && String(job.domain).trim()) return String(job.domain).trim();
+    if (job.url && String(job.url).trim()) {
+      try {
+        return new URL(job.url).hostname.replace(/^www\\./, '');
+      } catch {
+        // ignore
+      }
+    }
+    if (job.auditId && Array.isArray(auditsCache)) {
+      const matched = auditsCache.find((a) => a.id === job.auditId || a.domain === job.auditId);
+      if (matched && matched.domain) return matched.domain;
+    }
+    return '';
+  }
+
+  function formatElapsedSec(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    return mins + ':' + (rem < 10 ? '0' + rem : rem);
+  }
+
   function stopAllJobWatchers() {
     for (const es of activeJobSources.values()) {
       try { es.close(); } catch { /* ignore */ }
@@ -387,47 +436,89 @@ export const DASHBOARD_CLIENT_JS = `
       clearInterval(timer);
     }
     activeJobPollers.clear();
+    if (fjpElapsedTimer) {
+      clearInterval(fjpElapsedTimer);
+      fjpElapsedTimer = null;
+    }
   }
 
   function updateFloatingPill(job) {
     const pill = $('floating-job-pill');
     const dot = $('fjp-dot');
-    const txt = $('fjp-text');
+    const titleEl = $('fjp-title');
+    const timerEl = $('fjp-timer');
+    const stageEl = $('fjp-stage');
+    const barFill = $('fjp-bar-fill');
     const lnk = $('fjp-link');
     if (!pill || !job) return;
     if (job.jobId) activeJobsMap.set(job.jobId, job);
     const runningCount = Array.from(activeJobsMap.values()).filter(
       (j) => j.status !== 'completed' && j.status !== 'failed',
     ).length;
+
+    const domainLabel = resolveJobDomain(job) || 'website audit';
+    const openTarget = job.auditId || domainLabel;
+    const stageKey = job.status === 'completed' ? 'completed' : job.status === 'failed' ? 'failed' : (job.stage || job.status || 'queued');
+    const stageText = STAGE_LABELS[stageKey] || String(stageKey).replace(/_/g, ' ');
+    const pct = STAGE_PCT[stageKey] || 25;
+
+    const createdMs = job.createdAt ? Date.parse(job.createdAt) : NaN;
+    const baseElapsed = Number.isFinite(createdMs)
+      ? Math.max(0, Math.floor((Date.now() - createdMs) / 1000))
+      : Math.floor(job.elapsedSeconds || 0);
+
     pill.hidden = false;
+    if (titleEl) titleEl.textContent = (runningCount > 1 ? '(' + runningCount + ') ' : '') + domainLabel;
+    if (stageEl) stageEl.textContent = stageText;
+    if (barFill) barFill.style.width = pct + '%';
+
+    if (fjpElapsedTimer) {
+      clearInterval(fjpElapsedTimer);
+      fjpElapsedTimer = null;
+    }
+
     if (job.status === 'completed') {
-      dot.className = 'dot dot-pass';
-      txt.textContent = (runningCount > 0 ? runningCount + ' running · ' : '') + 'Ready: ' + (job.auditId || job.domain);
-      lnk.textContent = 'Open audit';
-      lnk.href = '#/audits/' + encodeURIComponent(job.auditId || job.domain);
-      lnk.onclick = null;
-      lnk.hidden = false;
+      if (dot) dot.className = 'dot dot-pass';
+      if (timerEl) timerEl.textContent = formatElapsedSec(baseElapsed);
+      if (lnk) {
+        lnk.textContent = 'Open audit';
+        lnk.href = '#/audits/' + encodeURIComponent(openTarget);
+        lnk.onclick = null;
+        lnk.hidden = false;
+      }
     } else if (job.status === 'failed') {
-      dot.className = 'dot dot-fail';
-      txt.textContent = (runningCount > 0 ? runningCount + ' running · ' : '') + 'Failed: ' + job.domain;
-      lnk.hidden = true;
+      if (dot) dot.className = 'dot dot-fail';
+      if (timerEl) timerEl.textContent = formatElapsedSec(baseElapsed);
+      if (lnk) lnk.hidden = true;
     } else {
-      dot.className = 'dot dot-warn';
-      txt.textContent = (runningCount > 1 ? '(' + runningCount + ' active) ' : '') + 'Audit: ' + job.domain + ' · ' + job.stage;
-      lnk.hidden = true;
+      if (dot) dot.className = 'dot dot-warn';
+      if (lnk) lnk.hidden = true;
+      fjpActiveJobId = job.jobId || null;
+      if (timerEl) timerEl.textContent = formatElapsedSec(baseElapsed);
+      const startTs = Number.isFinite(createdMs) ? createdMs : Date.now() - baseElapsed * 1000;
+      fjpElapsedTimer = setInterval(() => {
+        if (!fjpActiveJobId || pill.hidden) {
+          clearInterval(fjpElapsedTimer);
+          fjpElapsedTimer = null;
+          return;
+        }
+        const el = $('fjp-timer');
+        if (el) el.textContent = formatElapsedSec((Date.now() - startTs) / 1000);
+      }, 1000);
     }
   }
 
   async function onJobTerminal(job) {
     await refreshSidebarAndStatus();
-    const targetId = job.auditId || job.domain;
+    const domainLabel = resolveJobDomain(job) || 'audit';
+    const targetId = job.auditId || domainLabel;
     if (job.status === 'completed' && targetId) {
-      showToast('Audit complete for ' + targetId, {
+      showToast('Audit complete for ' + domainLabel, {
         label: 'Open',
         href: '#/audits/' + encodeURIComponent(targetId),
       });
     } else if (job.status === 'failed') {
-      showToast('Audit failed for ' + (job.domain || targetId));
+      showToast('Audit failed for ' + domainLabel);
     }
 
     const hash = location.hash || '#/sheet';
@@ -587,7 +678,7 @@ export const DASHBOARD_CLIENT_JS = `
                 '<div class="form-group"><label class="form-label" for="op-tz">Timezone</label><input class="input mono" id="op-tz" value="' + esc(op.timezone || 'UTC') + '" placeholder="Africa/Johannesburg" /></div>' +
               '</div>' +
             '</details>' +
-            '<button type="submit" class="btn btn-primary btn-sm" id="btn-op-save">Save settings</button>' +
+            '<button type="submit" class="btn btn-primary btn-sm" id="btn-op-save" hidden>Save settings</button>' +
           '</form>' +
         '</div>' +
 
@@ -639,7 +730,7 @@ export const DASHBOARD_CLIENT_JS = `
               '<input type="file" id="br-logo-file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden />' +
               (brData.hasLogo ? '<button type="button" class="btn btn-sm btn-danger" id="btn-br-logo-del">Remove logo</button>' : '') +
             '</div>' +
-            '<button type="submit" class="btn btn-primary btn-sm" id="btn-br-save">Save branding</button>' +
+            '<button type="submit" class="btn btn-primary btn-sm" id="btn-br-save" hidden>Save branding</button>' +
           '</div>' +
         '</form>' +
       '</div>' +
@@ -704,6 +795,26 @@ export const DASHBOARD_CLIENT_JS = `
       '</details>' +
     '</div>';
 
+    const getOpSnapshot = () => JSON.stringify({
+      displayName: $('op-display-name').value.trim(),
+      physicalPostalAddress: $('op-postal').value.trim(),
+      bookingLink: $('op-booking').value.trim() || null,
+      dailySendCap: Number($('op-cap').value) || 25,
+      timezone: $('op-tz').value.trim() || 'UTC',
+    });
+    let opInitialSnapshot = getOpSnapshot();
+    const syncOpDirty = () => {
+      const btn = $('btn-op-save');
+      if (btn) btn.hidden = getOpSnapshot() === opInitialSnapshot;
+    };
+    ['op-display-name', 'op-booking', 'op-postal', 'op-cap', 'op-tz'].forEach((fid) => {
+      const el = $(fid);
+      if (el) {
+        el.addEventListener('input', syncOpDirty);
+        el.addEventListener('change', syncOpDirty);
+      }
+    });
+
     $('frm-operator').addEventListener('submit', async (e) => {
       e.preventDefault();
       const payload = {
@@ -719,6 +830,8 @@ export const DASHBOARD_CLIENT_JS = `
         body: JSON.stringify(payload),
       });
       if (res.ok) {
+        opInitialSnapshot = getOpSnapshot();
+        syncOpDirty();
         showToast('Settings saved');
         await refreshSidebarAndStatus();
       } else {
@@ -751,6 +864,28 @@ export const DASHBOARD_CLIENT_JS = `
         }
       });
     }
+
+    const getBrSnapshot = () => JSON.stringify({
+      agencyName: $('br-name').value.trim(),
+      agencyTagline: $('br-tagline').value.trim(),
+      agencyEmail: $('br-email').value.trim(),
+      agencyPhone: $('br-phone').value.trim(),
+      agencyWebsite: $('br-web').value.trim(),
+      primaryInkColor: $('br-ink').value.trim(),
+      accentColor: $('br-accent').value.trim(),
+    });
+    let brInitialSnapshot = getBrSnapshot();
+    const syncBrDirty = () => {
+      const btn = $('btn-br-save');
+      if (btn) btn.hidden = getBrSnapshot() === brInitialSnapshot;
+    };
+    ['br-name', 'br-tagline', 'br-email', 'br-phone', 'br-web', 'br-ink', 'br-accent'].forEach((fid) => {
+      const el = $(fid);
+      if (el) {
+        el.addEventListener('input', syncBrDirty);
+        el.addEventListener('change', syncBrDirty);
+      }
+    });
 
     $('frm-branding').addEventListener('submit', async (e) => {
       e.preventDefault();

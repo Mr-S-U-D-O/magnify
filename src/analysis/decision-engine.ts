@@ -6,6 +6,7 @@ import type {
   DecisionEngineResult,
   DecisionOpportunity,
   DecisionQuadrant,
+  DiscoveryDiagnostic,
   IndustryVertical,
   ModuleResult,
   NormalizedTarget,
@@ -24,6 +25,7 @@ export interface DecisionEngineInput {
   prospectGoogleRank?: number | null;
   competitorCount?: number;
   vertical?: IndustryVertical;
+  discoveryDiagnostics?: DiscoveryDiagnostic[];
 }
 
 export function classifyQuadrant(impactScore: number, effortScore: number): DecisionQuadrant {
@@ -156,6 +158,21 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
   const social = input.modules.socialActivity?.status === "ok" ? input.modules.socialActivity.data : null;
   const brand = input.brandReputation?.status === "ok" ? input.brandReputation.data : null;
   const ads = input.modules.paidAdSignals?.status === "ok" ? input.modules.paidAdSignals.data : null;
+
+  // 0. Site Hygiene & Discovery Diagnostics (critical / high)
+  for (const diag of input.discoveryDiagnostics ?? []) {
+    if (diag.severity !== "critical" && diag.severity !== "high") continue;
+    rawOpps.push({
+      id: `opp-diag-${diag.code.toLowerCase()}`,
+      pillar: "searchAndMultiPageSeo",
+      title: diag.clientTitle,
+      evidence: diag.verifiedEvidence,
+      clientImpact: diag.businessImpact,
+      impactScore: diag.severity === "critical" ? 9 : 8,
+      effortScore: 2,
+      estimatedTime: "30 mins",
+    });
+  }
 
   // 1. Ad Spend Leak / Above-the-Fold CTA
   if (ads?.adSpendLeakWarning && ads.adSpendLeakReason) {

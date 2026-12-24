@@ -247,10 +247,10 @@ export function renderExecutiveBriefHtml(params: {
                 ${compRows
                   .map(
                     (r) => `<tr style="${r.role === "prospect" ? "background:#EFF6FC;font-weight:500;" : ""}">
-                      <td>${esc(r.domain)}${r.role === "prospect" ? " (You)" : ""}</td>
+                      <td>${esc(r.domain)}${r.role === "prospect" ? " (You)" : ""}${r.benchmarkLabel ? ` <span style="font-size:6.8px;color:#64748B;font-weight:400;">(${esc(r.benchmarkLabel)})</span>` : ""}</td>
                       <td>${r.googleRank !== null ? `#${r.googleRank}` : "Unranked"}</td>
                       <td>${esc(r.mobilePerformance.display)}</td>
-                      <td>${esc(r.openPageRank.display)}</td>
+                      <td>${esc(r.openPageRank.display === "0.0" ? "Unindexed" : r.openPageRank.display)}</td>
                       <td>${esc(r.hasLocalOrOrgSchema.display)}</td>
                     </tr>`,
                   )

@@ -21,6 +21,10 @@ export interface RawSerpCandidateForVerification {
   snippet: string;
   googleRank: number | null;
   bingRank: number | null;
+  source?: "local_pack" | "paid_ad" | "organic";
+  gbpRating?: number | null;
+  gbpReviews?: number | null;
+  geoTier?: "suburb" | "metro";
 }
 
 export interface ProspectVerificationProfile {
@@ -37,9 +41,14 @@ export interface ProspectVerificationProfile {
   country?: string;
 }
 
+export type SameGeographyTier = "exact_suburb" | "same_metro" | "wrong_region";
+
 export interface VerifiedCandidateEvaluation {
   domain: string;
   classification: CompetitorClassification;
+  sameService: boolean;
+  sameGeography: SameGeographyTier;
+  standaloneBusiness: boolean;
   relevanceScore: number;
   reason: string;
 }
@@ -56,6 +65,9 @@ const VerifierResponseSchema = z.object({
         "editorial_or_news",
         "unrelated",
       ]),
+      sameService: z.boolean().optional(),
+      sameGeography: z.enum(["exact_suburb", "same_metro", "wrong_region"]).optional(),
+      standaloneBusiness: z.boolean().optional(),
       relevanceScore: z.number().min(0).max(100),
       reason: z.string().min(1),
     }),
@@ -136,6 +148,36 @@ export function buildProspectProfile(params: {
   };
 }
 
+const RETAILER_WHOLESALER_CUES = [
+  "builders.co.za",
+  "builders warehouse",
+  "leroy merlin",
+  "leroymerlin",
+  "makro",
+  "cashbuild",
+  "chamberlains",
+  "takealot",
+];
+
+function inferSameGeography(
+  prospect: ProspectVerificationProfile,
+  cand: RawSerpCandidateForVerification,
+  text: string,
+): SameGeographyTier {
+  const city = prospect.city?.toLowerCase().trim() ?? "";
+  if (city) {
+    const suburbPart = city.split(",")[0]?.trim();
+    const metroPart = city.split(",")[1]?.trim();
+    if (suburbPart && suburbPart.length >= 3 && text.includes(suburbPart)) {
+      return "exact_suburb";
+    }
+    if (metroPart && metroPart.length >= 3 && text.includes(metroPart)) {
+      return "same_metro";
+    }
+  }
+  return cand.geoTier === "metro" ? "same_metro" : "exact_suburb";
+}
+
 /**
  * Deterministic fallback classifier when `--no-ai` is set or Gemini is unavailable.
  */
@@ -144,13 +186,29 @@ export function evaluateCandidateDeterministically(
   cand: RawSerpCandidateForVerification,
 ): VerifiedCandidateEvaluation {
   const text = `${cand.domain} ${cand.title} ${cand.snippet}`.toLowerCase();
+  const sameGeography = inferSameGeography(prospect, cand, text);
 
   if (DIRECTORY_CUES.some((cue) => text.includes(cue))) {
     return {
       domain: cand.domain,
       classification: "directory_or_aggregator",
+      sameService: false,
+      sameGeography,
+      standaloneBusiness: false,
       relevanceScore: 10,
       reason: "Directory/listing cues detected in SERP title or snippet",
+    };
+  }
+
+  if (RETAILER_WHOLESALER_CUES.some((cue) => text.includes(cue))) {
+    return {
+      domain: cand.domain,
+      classification: "indirect_competitor",
+      sameService: false,
+      sameGeography,
+      standaloneBusiness: true,
+      relevanceScore: 25,
+      reason: "Hardware retailer/wholesaler — not a hands-on local service contractor",
     };
   }
 
@@ -161,6 +219,9 @@ export function evaluateCandidateDeterministically(
     return {
       domain: cand.domain,
       classification: "agency_or_vendor",
+      sameService: false,
+      sameGeography,
+      standaloneBusiness: true,
       relevanceScore: 15,
       reason: "Marketing/web agency — not a direct product/service competitor",
     };
@@ -170,6 +231,9 @@ export function evaluateCandidateDeterministically(
     return {
       domain: cand.domain,
       classification: "editorial_or_news",
+      sameService: false,
+      sameGeography,
+      standaloneBusiness: false,
       relevanceScore: 25,
       reason: "Editorial/news article rather than a commercial competitor",
     };
@@ -209,9 +273,12 @@ export function evaluateCandidateDeterministically(
 
   const overlapRatio = uniqueProspectTokens.length > 0 ? hits / Math.min(4, uniqueProspectTokens.length) : 0;
   let score = Math.round(overlapRatio * 75) + (cand.googleRank !== null ? 20 : 0);
-  if (prospect.city && text.includes(prospect.city.toLowerCase())) {
-    score += 8;
-  } else if (prospect.country?.toLowerCase() === "za" && cand.domain.toLowerCase().endsWith(".co.za")) {
+  if (sameGeography === "exact_suburb") {
+    score += 10;
+  } else if (sameGeography === "same_metro") {
+    score += 5;
+  }
+  if (prospect.country?.toLowerCase() === "za" && cand.domain.toLowerCase().endsWith(".co.za")) {
     score += 5;
   }
   score = Math.max(10, Math.min(95, score));
@@ -220,6 +287,9 @@ export function evaluateCandidateDeterministically(
     return {
       domain: cand.domain,
       classification: "direct_competitor",
+      sameService: true,
+      sameGeography,
+      standaloneBusiness: true,
       relevanceScore: score,
       reason: "Strong topical overlap with prospect's core offering",
     };
@@ -228,6 +298,9 @@ export function evaluateCandidateDeterministically(
     return {
       domain: cand.domain,
       classification: "indirect_competitor",
+      sameService: true,
+      sameGeography,
+      standaloneBusiness: true,
       relevanceScore: score,
       reason: "Partial topical overlap with prospect's offering",
     };
@@ -236,15 +309,18 @@ export function evaluateCandidateDeterministically(
   return {
     domain: cand.domain,
     classification: "unrelated",
+    sameService: false,
+    sameGeography,
+    standaloneBusiness: true,
     relevanceScore: score,
     reason: "Low topical relevance to prospect's core product/service",
   };
 }
 
 /**
- * Verifies up to 15 SERP candidates via Gemini (`gemini-3.5-flash-lite`, 48h cache)
- * or deterministic fallback, returning ranked kept candidates + full audit log + honesty warning.
- * Strictly rejects any AI evaluation whose domain is not in the submitted `candidates` pool.
+ * Verifies up to 12 SERP candidates via Gemini (`gemini-3.5-flash-lite`, 48h cache)
+ * or deterministic fallback, returning ranked kept candidates (Deep Bench of up to 6)
+ * + full audit log + honesty warning.
  */
 export async function verifySerpCompetitors(params: {
   prospect: ProspectVerificationProfile;
@@ -257,13 +333,15 @@ export async function verifySerpCompetitors(params: {
   fetchFn?: typeof fetch;
 }): Promise<{
   kept: Array<RawSerpCandidateForVerification & VerifiedCandidateEvaluation>;
+  verifiedBench: Array<RawSerpCandidateForVerification & VerifiedCandidateEvaluation>;
   log: SerpCandidateLogEntry[];
   reviewWarning?: string;
 }> {
-  const slice = params.candidates.slice(0, 15);
+  const slice = params.candidates.slice(0, 12);
   if (slice.length === 0) {
     return {
       kept: [],
+      verifiedBench: [],
       log: [],
       reviewWarning: "No organic SERP candidates returned for verification.",
     };
@@ -295,7 +373,9 @@ export async function verifySerpCompetitors(params: {
     domains: slice.map((c) => c.domain),
   });
 
-  const acceptGroundedEvaluations = (items: VerifiedCandidateEvaluation[]): VerifiedCandidateEvaluation[] => {
+  const acceptGroundedEvaluations = (
+    items: Array<z.infer<typeof VerifierResponseSchema>["evaluations"][number]>,
+  ): VerifiedCandidateEvaluation[] => {
     const accepted: VerifiedCandidateEvaluation[] = [];
     for (const ev of items) {
       const canonicalDomain = submittedDomainByKey.get(normalizeDomainKey(ev.domain));
@@ -303,9 +383,13 @@ export async function verifySerpCompetitors(params: {
         // Strictly reject AI evaluations for domains outside the submitted candidate pool
         continue;
       }
+      const isComp = !REJECT_CLASSIFICATIONS.has(ev.classification);
       const grounded: VerifiedCandidateEvaluation = {
         domain: canonicalDomain,
         classification: ev.classification,
+        sameService: ev.sameService ?? isComp,
+        sameGeography: ev.sameGeography ?? "same_metro",
+        standaloneBusiness: ev.standaloneBusiness ?? isComp,
         relevanceScore: Math.round(ev.relevanceScore),
         reason: ev.reason.slice(0, 110),
       };
@@ -358,35 +442,46 @@ export async function verifySerpCompetitors(params: {
   const merged = slice.map((cand) => {
     const aiEval = evalMap.get(cand.domain.toLowerCase());
     const ev = aiEval ?? evaluateCandidateDeterministically(params.prospect, cand);
+    const localPackBonus =
+      cand.source === "local_pack" &&
+      ev.sameService &&
+      ev.standaloneBusiness &&
+      ev.sameGeography !== "wrong_region"
+        ? 10
+        : 0;
     return {
       ...cand,
       ...ev,
+      relevanceScore: Math.min(100, ev.relevanceScore + localPackBonus),
     };
   });
 
-  // Strict Honesty Gate: reject non-competitors and relevanceScore < 55
+  // Strict Honesty Gate: reject non-competitors, wrong region, non-standalone, or relevanceScore < 55
   const surviving = merged.filter(
-    (m) => !REJECT_CLASSIFICATIONS.has(m.classification) && m.relevanceScore >= 55,
+    (m) =>
+      !REJECT_CLASSIFICATIONS.has(m.classification) &&
+      m.sameService &&
+      m.standaloneBusiness &&
+      m.sameGeography !== "wrong_region" &&
+      m.relevanceScore >= 55,
   );
 
-  // Rank: direct_competitor > indirect_competitor, then Google rank presence, then relevanceScore DESC
+  // Rank: direct_competitor > indirect_competitor, then relevanceScore DESC, then Google rank
   surviving.sort((a, b) => {
     if (a.classification !== b.classification) {
       return a.classification === "direct_competitor" ? -1 : 1;
     }
-    const aHasGoogle = a.googleRank !== null;
-    const bHasGoogle = b.googleRank !== null;
-    if (aHasGoogle !== bHasGoogle) {
-      return aHasGoogle ? -1 : 1;
+    if (b.relevanceScore !== a.relevanceScore) {
+      return b.relevanceScore - a.relevanceScore;
     }
-    if (aHasGoogle && bHasGoogle && a.googleRank !== b.googleRank) {
-      return (a.googleRank ?? 99) - (b.googleRank ?? 99);
-    }
-    return b.relevanceScore - a.relevanceScore;
+    const aRank = a.googleRank ?? 99;
+    const bRank = b.googleRank ?? 99;
+    return aRank - bRank;
   });
 
-  const selectedDomains = new Set(surviving.slice(0, 3).map((s) => s.domain));
-  const backupDomains = new Set(surviving.slice(3, 6).map((s) => s.domain));
+  const verifiedBench = surviving.slice(0, 6);
+  const selectedDomains = new Set(verifiedBench.slice(0, 3).map((s) => s.domain));
+  const backupDomains = new Set(verifiedBench.slice(3, 6).map((s) => s.domain));
 
   const log: SerpCandidateLogEntry[] = merged.map((m) => ({
     domain: m.domain,
@@ -411,6 +506,7 @@ export async function verifySerpCompetitors(params: {
 
   return {
     kept: surviving,
+    verifiedBench,
     log,
     ...(reviewWarning ? { reviewWarning } : {}),
   };

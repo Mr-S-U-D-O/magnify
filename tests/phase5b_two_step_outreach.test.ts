@@ -169,7 +169,7 @@ describe("Phase 5B — Unified 2-Step Outreach, Gmail Sync Hardening & Split API
       plainPart.split("\r\n\r\n")[1]!.trim().replace(/\r\n/g, ""),
       "base64",
     ).toString("utf8");
-    expect(decodedBody).toContain("https://app.magnify.test/unsubscribe/");
+    expect(decodedBody).toContain("https://app.magnify.test/u/");
     expect(decodedBody).not.toContain("/unsubscribe/preview");
     expect(decodedBody).toContain("12 Bree St, Cape Town, 8001");
 

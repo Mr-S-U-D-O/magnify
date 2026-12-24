@@ -6,6 +6,7 @@ import { recordApiUsage } from "../utils/usage-tracker.js";
 import type {
   SerpKnowledgeGraph,
   SerpLocalPackEntry,
+  SerpLocalPackItem,
   SerpOrganicEntry,
   SerpPaidAdEntry,
   SerpPeopleAlsoAskItem,
@@ -16,6 +17,57 @@ import type {
 
 const SOURCE = "serpSerper";
 const TIMEOUT_MS = 15_000;
+const DEFAULT_RETRY_DELAYS_MS = [1000, 2500];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchSerperWithRetry(
+  url: string,
+  body: Record<string, unknown>,
+  apiKey: string,
+  retryDelaysMs: number[] = DEFAULT_RETRY_DELAYS_MS,
+): Promise<{ ok: true; status: number; json: unknown } | { ok: false; status?: number; reason: string }> {
+  let lastStatus: number | undefined;
+  let lastReason = "Serper request failed";
+
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+    try {
+      const res = await fetchWithTimeout(
+        url,
+        {
+          method: "POST",
+          headers: {
+            "X-API-KEY": apiKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        },
+        TIMEOUT_MS,
+      );
+      lastStatus = res.status;
+      if ((res.status === 429 || res.status >= 500) && attempt < retryDelaysMs.length) {
+        const jitter = Math.round(Math.random() * 200);
+        await sleep(retryDelaysMs[attempt]! + jitter);
+        continue;
+      }
+      if (!res.ok) {
+        return { ok: false, status: res.status, reason: `Serper.dev returned HTTP ${res.status}` };
+      }
+      const json = (await res.json()) as unknown;
+      return { ok: true, status: res.status, json };
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : String(err);
+      if (attempt < retryDelaysMs.length) {
+        const jitter = Math.round(Math.random() * 200);
+        await sleep(retryDelaysMs[attempt]! + jitter);
+        continue;
+      }
+    }
+  }
+  return { ok: false, status: lastStatus, reason: lastReason };
+}
 
 interface SerperOrganicItem {
   position?: number;
@@ -28,8 +80,12 @@ interface SerperPlaceItem {
   position?: number;
   title?: string;
   website?: string;
+  address?: string;
+  category?: string;
+  type?: string;
   rating?: number;
   ratingCount?: number;
+  reviews?: number;
 }
 
 interface SerperKnowledgeGraph {
@@ -105,8 +161,16 @@ export function normalizeSerperResponse(
     position: typeof p.position === "number" ? p.position : idx + 1,
     title: p.title ?? "",
     domain: p.website ? extractDomain(p.website) : undefined,
+    website: p.website,
+    address: p.address,
+    category: p.category ?? p.type,
     rating: typeof p.rating === "number" ? p.rating : undefined,
-    reviews: typeof p.ratingCount === "number" ? p.ratingCount : undefined,
+    reviews:
+      typeof p.ratingCount === "number"
+        ? p.ratingCount
+        : typeof p.reviews === "number"
+          ? p.reviews
+          : undefined,
   }));
 
   let knowledgeGraph: SerpKnowledgeGraph | undefined;
@@ -210,32 +274,25 @@ export class SerperSerpProvider implements SerpProvider {
         }
 
         await recordApiUsage("serperSerp", 1).catch(() => {});
-        const res = await fetchWithTimeout(
+        const fetched = await fetchSerperWithRetry(
           "https://google.serper.dev/search",
           {
-            method: "POST",
-            headers: {
-              "X-API-KEY": apiKey,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              q: params.query,
-              gl: params.country,
-              ...(params.location ? { location: params.location } : {}),
-              num: 20,
-            }),
+            q: params.query,
+            gl: params.country,
+            ...(params.location ? { location: params.location } : {}),
+            num: 20,
           },
-          TIMEOUT_MS,
+          apiKey,
         );
 
-        if (!res.ok) {
+        if (!fetched.ok) {
           return makeModuleResult<SerpSearchResponse>(SOURCE, "error", null, innerStartedAt, {
-            httpStatus: res.status,
-            reason: `Serper.dev returned HTTP ${res.status}`,
+            httpStatus: fetched.status,
+            reason: fetched.reason,
           });
         }
 
-        const raw = (await res.json()) as SerperPayload;
+        const raw = fetched.json as SerperPayload;
         const normalized = normalizeSerperResponse(raw, params);
 
         return makeModuleResult<SerpSearchResponse>(SOURCE, "ok", normalized, innerStartedAt, {
@@ -243,5 +300,42 @@ export class SerperSerpProvider implements SerpProvider {
         });
       },
     );
+  }
+
+  async searchPlaces(
+    query: string,
+    opts?: { gl?: string; location?: string; bypassCache?: boolean },
+  ): Promise<SerpLocalPackItem[]> {
+    const apiKey = process.env["SERPER_API_KEY"]?.trim();
+    if (!apiKey) return [];
+
+    await recordApiUsage("serperSerp", 1).catch(() => {});
+    const fetched = await fetchSerperWithRetry(
+      "https://google.serper.dev/places",
+      {
+        q: query,
+        gl: opts?.gl ?? "za",
+        ...(opts?.location ? { location: opts.location } : {}),
+      },
+      apiKey,
+    );
+    if (!fetched.ok) return [];
+
+    const payload = fetched.json as { places?: SerperPlaceItem[] };
+    return (payload.places ?? []).map((p, idx) => ({
+      position: typeof p.position === "number" ? p.position : idx + 1,
+      title: p.title ?? "",
+      domain: p.website ? extractDomain(p.website) : undefined,
+      website: p.website,
+      address: p.address,
+      category: p.category ?? p.type,
+      rating: typeof p.rating === "number" ? p.rating : undefined,
+      reviews:
+        typeof p.ratingCount === "number"
+          ? p.ratingCount
+          : typeof p.reviews === "number"
+            ? p.reviews
+            : undefined,
+    }));
   }
 }

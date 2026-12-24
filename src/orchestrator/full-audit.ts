@@ -29,7 +29,13 @@ import {
   verifySerpCompetitors,
 } from "../serp/competitor-verifier.js";
 import { createSerpProvider } from "../serp/provider-factory.js";
-import { buildTargetQuery } from "../serp/query-builder.js";
+import { resolveProspectLocation } from "../serp/location-resolver.js";
+import { buildAdaptiveQueryLadder, buildTargetQuery } from "../serp/query-builder.js";
+import {
+  probeRivalCandidates,
+  selectUrgencyFirstRivals,
+  type ProspectThreatSignals,
+} from "../serp/rival-selector.js";
 import type {
   BusinessScope,
   CompetitorCandidate,
@@ -763,23 +769,94 @@ export async function runFullAudit(
       outputDir: options.outputDir,
     });
     const effectiveAuditId = options.auditId ?? stage1.target.registrableDomain;
+    const serpRes = createSerpProvider();
+    const businessName =
+      stage1.modules.uxCroBrand?.data?.brandProfile.businessName ??
+      stage1.target.registrableDomain;
+    const cleanBrandName = businessName.trim() || stage1.target.registrableDomain;
+    const preBrandLocHint =
+      options.city?.trim() || (country === "za" ? "South Africa" : country.toUpperCase());
 
-    const queryInfo = buildTargetQuery({
-      target: stage1.target,
-      browserRecon: stage1.modules.browserRecon.data,
-      keyword: options.keyword,
-      city: options.city,
-      country,
-      businessScope: options.businessScope,
-    });
+    let preFetchedBrandSerp: ModuleResult<SerpSearchResponse> | null = null;
+    if (serpRes.provider) {
+      preFetchedBrandSerp = await serpRes.provider
+        .search({
+          engine: "google",
+          query: `"${cleanBrandName}" ${preBrandLocHint}`.trim(),
+          country,
+          location: options.city,
+          bypassCache,
+        })
+        .catch(() => null);
+
+      if (preFetchedBrandSerp?.status === "ok" && preFetchedBrandSerp.data) {
+        const kg = preFetchedBrandSerp.data.knowledgeGraph;
+        if (kg && stage1.evidenceBag) {
+          stage1.evidenceBag.zone5GbpCategory = kg.type ?? null;
+          stage1.evidenceBag.zone5GbpAddress = kg.address ?? null;
+        } else if (!kg && stage1.discoveryDiagnostics) {
+          if (!stage1.discoveryDiagnostics.some((d) => d.code === "MISSING_GBP_PROFILE")) {
+            stage1.discoveryDiagnostics.push({
+              code: "MISSING_GBP_PROFILE",
+              severity: "high",
+              clientTitle: "No Google Business Profile Knowledge Panel found",
+              verifiedEvidence: `Brand search for "${cleanBrandName}" returned no Google Knowledge Graph listing.`,
+              businessImpact:
+                "Local customers searching your name or trade on Google Maps may not see a verified listing with phone, address, or reviews.",
+              recommendedFix:
+                "Claim and verify your Google Business Profile with your exact South African street address, phone number, and primary trade category.",
+            });
+          }
+        }
+      }
+    }
+
+    const locationResolution = stage1.evidenceBag
+      ? resolveProspectLocation({
+          evidenceBag: stage1.evidenceBag,
+          typedCity: options.city,
+          country,
+          diagnostics: stage1.discoveryDiagnostics,
+        })
+      : undefined;
+    if (locationResolution) {
+      stage1.locationResolution = locationResolution;
+    }
+
+    const queryInfo =
+      stage1.evidenceBag && locationResolution
+        ? await buildAdaptiveQueryLadder({
+            target: stage1.target,
+            evidenceBag: stage1.evidenceBag,
+            location: locationResolution,
+            browserRecon: stage1.modules.browserRecon.data,
+            businessName: cleanBrandName,
+            keyword: options.keyword,
+            businessScope: options.businessScope,
+            country,
+            geminiApiKey: process.env.GEMINI_API_KEY,
+            geminiModel: process.env.GEMINI_MODEL,
+          })
+        : buildTargetQuery({
+            target: stage1.target,
+            browserRecon: stage1.modules.browserRecon.data,
+            keyword: options.keyword,
+            city: options.city,
+            country,
+            businessScope: options.businessScope,
+          });
 
     emit(
       "stage2_serp",
       `Querying Google & Bing SERPs (${queryInfo.businessScope}) for "${queryInfo.primaryQuery}"...`,
     );
-    const serpRes = createSerpProvider();
     const googleSerps: SerpSearchResponse[] = [];
     const bingSerps: SerpSearchResponse[] = [];
+    const serpGeoTiers: Array<"suburb" | "metro"> = [];
+    const initialTier: "suburb" | "metro" = locationResolution?.suburb ? "suburb" : "metro";
+    const metroLabel = locationResolution?.metro ?? queryInfo.city ?? "Metro";
+    let commercialSerpCalls = 0;
+    const MAX_COMMERCIAL_SERP_CALLS = 5;
     let googleSerp: ModuleResult<SerpSearchResponse>;
     let bingSerp: ModuleResult<SerpSearchResponse>;
 
@@ -792,30 +869,41 @@ export async function runFullAudit(
         reason,
       });
     } else {
-      // Run up to 2 clean queries sequentially/parallel on Google & Bing
+      const serpsLocation =
+        queryInfo.businessScope === "local"
+          ? locationResolution?.suburb
+            ? `${locationResolution.suburb}, ${metroLabel}, South Africa`
+            : `${metroLabel}, South Africa`
+          : undefined;
+      const allowBing =
+        !options.leanSerpMode && serpRes.provider.name.includes("brightdata");
+
       const queryResults = await Promise.all(
-        queryInfo.queriesUsed.map(async (qStr) => {
+        queryInfo.queriesUsed.slice(0, 2).map(async (qStr) => {
+          commercialSerpCalls += 1;
           const [g0, b0] = await Promise.all([
             serpRes.provider!.search({
               engine: "google",
               query: qStr,
               country: queryInfo.country,
-              location: queryInfo.businessScope === "local" ? queryInfo.city : undefined,
+              location: serpsLocation,
               bypassCache,
             }),
-            options.leanSerpMode
-              ? Promise.resolve(
-                  makeModuleResult<SerpSearchResponse>("serpBing", "skipped", null, Date.now(), {
-                    reason: "Skipped via Lean SERP Mode",
-                  }),
-                )
-              : serpRes.provider!.search({
+            allowBing
+              ? serpRes.provider!.search({
                   engine: "bing",
                   query: qStr,
                   country: queryInfo.country,
-                  location: queryInfo.businessScope === "local" ? queryInfo.city : undefined,
+                  location: serpsLocation,
                   bypassCache,
-                }),
+                })
+              : Promise.resolve(
+                  makeModuleResult<SerpSearchResponse>("serpBing", "skipped", null, Date.now(), {
+                    reason: options.leanSerpMode
+                      ? "Skipped via Lean SERP Mode"
+                      : "Bing not configured for active provider",
+                  }),
+                ),
           ]);
           return { gFinal: g0, b0 };
         }),
@@ -824,28 +912,68 @@ export async function runFullAudit(
       googleSerp = queryResults[0]!.gFinal;
       bingSerp = queryResults[0]!.b0;
       for (const qr of queryResults) {
-        if (qr.gFinal.status === "ok" && qr.gFinal.data) googleSerps.push(qr.gFinal.data);
+        if (qr.gFinal.status === "ok" && qr.gFinal.data) {
+          googleSerps.push(qr.gFinal.data);
+          serpGeoTiers.push(initialTier);
+        }
         if (qr.b0.status === "ok" && qr.b0.data) bingSerps.push(qr.b0.data);
       }
     }
 
-    const pool = prepareSerpCandidatePool({
+    let pool = prepareSerpCandidatePool({
       prospectDomain: stage1.target.registrableDomain,
       googleSerps,
       bingSerps,
       regions,
       manualCompetitors: options.competitors,
+      geoTier: initialTier,
+      serpGeoTiers,
     });
 
-    const businessName =
-      stage1.modules.uxCroBrand?.data?.brandProfile.businessName ??
-      stage1.target.registrableDomain;
+    // Branch S1: Directory Clog (>70% directories or <4 clean candidates) -> Maps /places backup
+    if (
+      !pool.manualSelected &&
+      serpRes.provider?.searchPlaces &&
+      commercialSerpCalls < MAX_COMMERCIAL_SERP_CALLS &&
+      (pool.directoryRatio > 0.7 || pool.candidatesForVerification.length < 4)
+    ) {
+      commercialSerpCalls += 1;
+      const mapsLoc = locationResolution?.suburb
+        ? `${locationResolution.suburb}, ${metroLabel}, South Africa`
+        : `${metroLabel}, South Africa`;
+      const places = await serpRes.provider
+        .searchPlaces(queryInfo.queryLadder?.mapsQuery ?? queryInfo.primaryQuery, {
+          gl: queryInfo.country,
+          location: mapsLoc,
+          bypassCache,
+        })
+        .catch(() => []);
+      if (places.length > 0) {
+        googleSerps.push({
+          engine: "google",
+          query: queryInfo.queryLadder?.mapsQuery ?? queryInfo.primaryQuery,
+          country: queryInfo.country,
+          location: mapsLoc,
+          organic: [],
+          localPack: places,
+        });
+        serpGeoTiers.push(initialTier);
+        pool = prepareSerpCandidatePool({
+          prospectDomain: stage1.target.registrableDomain,
+          googleSerps,
+          bingSerps,
+          regions,
+          geoTier: initialTier,
+          serpGeoTiers,
+        });
+      }
+    }
 
     const brandReputationPromise: Promise<ModuleResult<BrandReputationData>> = serpRes.provider
       ? runBrandReputationRecon(stage1.target, {
           bypassCache,
           businessName,
-          city: options.city,
+          city: locationResolution?.city ?? options.city,
           country: queryInfo.country,
           serpProvider: serpRes.provider,
           commercialGoogleSerp: googleSerp.data,
@@ -854,6 +982,7 @@ export async function runFullAudit(
           skipIndexQuery: Boolean(
             options.leanSerpMode && stage1.modules.sitemapAiReadiness.data?.sitemapFound,
           ),
+          preFetchedBrandSerp,
         })
       : Promise.resolve(
           makeModuleResult<BrandReputationData>("brandReputation", "skipped", null, Date.now(), {
@@ -877,11 +1006,11 @@ export async function runFullAudit(
         browserRecon: stage1.modules.browserRecon.data,
         businessScope: queryInfo.businessScope,
         targetQuery: queryInfo.primaryQuery,
-        city: queryInfo.city,
+        city: locationResolution?.city ?? queryInfo.city,
         country: queryInfo.country,
       });
 
-      const [verified, brandRepRes] = await Promise.all([
+      const [initialVerified, brandRepRes] = await Promise.all([
         verifySerpCompetitors({
           prospect: prospectProfile,
           candidates: pool.candidatesForVerification,
@@ -892,23 +1021,181 @@ export async function runFullAudit(
       ]);
       brandReputation = brandRepRes;
 
+      const brData = stage1.modules.browserRecon.data;
+      const uxCro = stage1.modules.uxCroBrand?.data?.croAudit;
+      const psiData = stage1.modules.pagespeed.data;
+      const oprData = stage1.modules.openPageRank.data;
+      const prospectSignals: ProspectThreatSignals = {
+        googleRank: pool.prospectRanks.googleRank,
+        googleLocalPackMentioned: pool.prospectRanks.googleLocalPackMentioned,
+        gbpReviews: brandReputation.data?.prospectGbp.reviewCount ?? null,
+        gbpRating: brandReputation.data?.prospectGbp.rating ?? null,
+        sitemapUrlCount: stage1.modules.sitemapAiReadiness.data?.totalUrlsSampled ?? null,
+        hasWhatsApp: uxCro?.hasWhatsAppWidget ?? false,
+        hasH1: (brData?.h1Count ?? 0) > 0,
+        hasQuoteForm: uxCro?.hasLeadOrContactForm ?? false,
+        hasEntitySchema: brData ? hasEntitySchema(brData.schemaTypes) : false,
+        mobileLcpMs: psiData?.mobile?.vitals.lcpMs ?? null,
+        openPageRank: oprData?.pageRankDecimal ?? null,
+      };
+
+      let verified = initialVerified;
+      let probed = await probeRivalCandidates(verified.verifiedBench);
+      let rivalSelection = selectUrgencyFirstRivals(
+        prospectSignals,
+        probed.liveCandidates,
+        metroLabel,
+      );
+
+      // Branch S2: Fewer than 3 qualifying rivals -> escalate to Greater Metro (respecting 5-call hard cap)
+      const canEscalateMetro =
+        rivalSelection.featured.length < 3 &&
+        Boolean(serpRes.provider) &&
+        commercialSerpCalls < MAX_COMMERCIAL_SERP_CALLS &&
+        Boolean(locationResolution?.suburb) &&
+        locationResolution?.suburb?.toLowerCase() !== metroLabel.toLowerCase();
+
+      if (canEscalateMetro && serpRes.provider) {
+        const metroQuery =
+          queryInfo.queryLadder?.metroSpecific ??
+          `${queryInfo.tradeCategory ?? queryInfo.primaryQuery} ${metroLabel}`;
+        commercialSerpCalls += 1;
+        const metroSerp = await serpRes.provider
+          .search({
+            engine: "google",
+            query: metroQuery,
+            country: queryInfo.country,
+            location: `${metroLabel}, South Africa`,
+            bypassCache,
+          })
+          .catch(() => null);
+        if (metroSerp?.status === "ok" && metroSerp.data) {
+          googleSerps.push(metroSerp.data);
+          serpGeoTiers.push("metro");
+        }
+
+        if (serpRes.provider.searchPlaces && commercialSerpCalls < MAX_COMMERCIAL_SERP_CALLS) {
+          commercialSerpCalls += 1;
+          const metroPlaces = await serpRes.provider
+            .searchPlaces(`${queryInfo.tradeCategory ?? queryInfo.primaryQuery} near ${metroLabel}`, {
+              gl: queryInfo.country,
+              location: `${metroLabel}, South Africa`,
+              bypassCache,
+            })
+            .catch(() => []);
+          if (metroPlaces.length > 0) {
+            googleSerps.push({
+              engine: "google",
+              query: metroQuery,
+              country: queryInfo.country,
+              location: `${metroLabel}, South Africa`,
+              organic: [],
+              localPack: metroPlaces,
+            });
+            serpGeoTiers.push("metro");
+          }
+        }
+
+        pool = prepareSerpCandidatePool({
+          prospectDomain: stage1.target.registrableDomain,
+          googleSerps,
+          bingSerps,
+          regions,
+          geoTier: initialTier,
+          serpGeoTiers,
+        });
+        verified = await verifySerpCompetitors({
+          prospect: prospectProfile,
+          candidates: pool.candidatesForVerification,
+          noAi: Boolean(options.noAi),
+          bypassCache,
+        });
+        probed = await probeRivalCandidates(verified.verifiedBench);
+        rivalSelection = selectUrgencyFirstRivals(
+          prospectSignals,
+          probed.liveCandidates,
+          metroLabel,
+        );
+      }
+
+      if (
+        rivalSelection.featured.some((r) => Boolean(r.benchmarkLabel)) &&
+        stage1.discoveryDiagnostics &&
+        !stage1.discoveryDiagnostics.some((d) => d.code === "SUBURB_ESCALATED_TO_METRO")
+      ) {
+        stage1.discoveryDiagnostics.push({
+          code: "SUBURB_ESCALATED_TO_METRO",
+          severity: "info",
+          clientTitle: `Expanded competitor benchmark to ${metroLabel}`,
+          verifiedEvidence: `Fewer than 3 qualifying local rivals existed inside ${locationResolution?.suburb ?? "your suburb"}; promoted stronger ${metroLabel} benchmarks.`,
+          businessImpact:
+            "Shows how leading regional operators win local service searches across your metro.",
+          recommendedFix:
+            "Use the metro benchmark patterns (service pages, reviews, and speed) to dominate your immediate suburb.",
+        });
+      }
+
       const toCandidate = (
-        item: (typeof verified.kept)[number],
+        item: (typeof rivalSelection.featured)[number],
       ): CompetitorCandidate => ({
         domain: item.domain,
         sampleUrl: item.sampleUrl,
         googleRank: item.googleRank,
         bingRank: item.bingRank,
         selectionSource: "serp",
+        source: item.source,
+        gbpRating: item.gbpRating,
+        gbpReviews: item.gbpReviews,
+        geoTier: item.geoTier,
+        benchmarkLabel: item.benchmarkLabel,
+        commercialThreatScore: item.commercialThreatScore,
+        winningDimensions: item.winningDimensions,
         relevanceScore: item.relevanceScore,
         classification: item.classification,
         relevanceReason: item.reason,
       });
 
+      // Fallback to verifiedBench only if probe rejected everything (e.g. offline test mode)
+      const featuredList =
+        rivalSelection.featured.length > 0
+          ? rivalSelection.featured.map(toCandidate)
+          : verified.verifiedBench.slice(0, 3).map((item) => ({
+              domain: item.domain,
+              sampleUrl: item.sampleUrl,
+              googleRank: item.googleRank,
+              bingRank: item.bingRank,
+              selectionSource: "serp" as const,
+              source: item.source,
+              gbpRating: item.gbpRating,
+              gbpReviews: item.gbpReviews,
+              geoTier: item.geoTier,
+              relevanceScore: item.relevanceScore,
+              classification: item.classification,
+              relevanceReason: item.reason,
+            }));
+
+      const backupList =
+        rivalSelection.backupBench.length > 0
+          ? rivalSelection.backupBench.map(toCandidate)
+          : verified.verifiedBench.slice(3, 6).map((item) => ({
+              domain: item.domain,
+              sampleUrl: item.sampleUrl,
+              googleRank: item.googleRank,
+              bingRank: item.bingRank,
+              selectionSource: "serp" as const,
+              source: item.source,
+              gbpRating: item.gbpRating,
+              gbpReviews: item.gbpReviews,
+              geoTier: item.geoTier,
+              relevanceScore: item.relevanceScore,
+              classification: item.classification,
+              relevanceReason: item.reason,
+            }));
+
       selection = {
         prospectRanks: pool.prospectRanks,
-        selectedCompetitors: verified.kept.slice(0, 3).map(toCandidate),
-        backupCandidates: verified.kept.slice(3, 6).map(toCandidate),
+        selectedCompetitors: featuredList,
+        backupCandidates: backupList,
         filteredOut: pool.filteredOut,
         serpCandidatesLog: verified.log,
         ...(verified.reviewWarning ? { reviewWarning: verified.reviewWarning } : {}),
@@ -1017,6 +1304,7 @@ export async function runFullAudit(
       pageGapDiff,
       prospectGoogleRank: googleSerp.status === "ok" ? selection.prospectRanks.googleRank : undefined,
       competitorCount: selection.selectedCompetitors.length,
+      discoveryDiagnostics: stage1.discoveryDiagnostics,
     });
 
     const baseReport: FullAuditReport = {

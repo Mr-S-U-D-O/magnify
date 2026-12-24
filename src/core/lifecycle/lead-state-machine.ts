@@ -11,8 +11,8 @@ const ALLOWED_TRANSITIONS: Record<LeadLifecycleState, LeadLifecycleState[]> = {
   new: ["queued_for_audit", "audited", "rejected", "nurture"],
   queued_for_audit: ["audited", "new", "rejected"],
   rejected: ["queued_for_audit", "audited", "nurture"],
-  audited: ["ready_for_outreach", "in_sequence", "nurture", "queued_for_audit", "rejected"],
-  ready_for_outreach: ["in_sequence", "nurture", "queued_for_audit", "tally_submitted", "meeting_booked"],
+  audited: ["ready_for_outreach", "in_sequence", "nurture", "queued_for_audit", "rejected", "unsubscribed"],
+  ready_for_outreach: ["in_sequence", "nurture", "queued_for_audit", "tally_submitted", "meeting_booked", "unsubscribed"],
   in_sequence: [
     "replied_positive",
     "replied_neutral",

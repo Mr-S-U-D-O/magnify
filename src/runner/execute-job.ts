@@ -428,8 +428,13 @@ export async function executeRemoteJob(options: {
     const v3 = finalReport.v3HealthScore;
     const icp = v3 ? computeIcpFitFromReport(finalReport) : null;
     const summaryObj = buildFullAuditEvidenceSummary(finalReport);
-    const discoveredContacts =
-      finalReport.stage1.modules.contactDiscovery?.data?.contacts ?? [];
+    const dm = finalReport.stage1.modules.contactDiscovery?.data?.decisionMaker ?? null;
+    const discoveredContacts = (
+      finalReport.stage1.modules.contactDiscovery?.data?.contacts ?? []
+    ).map((c, idx) => ({
+      ...c,
+      ...(idx === 0 && dm?.linkedinUrl ? { linkedinUrl: dm.linkedinUrl } : {}),
+    }));
     const usageAfter = await loadMonthlyUsage(usageFile);
 
     const cbRes = await signedFetchWithRetry(

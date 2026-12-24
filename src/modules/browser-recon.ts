@@ -356,8 +356,59 @@ export async function runBrowserRecon(
               .trim()
               .slice(0, 1500);
 
+            const TEAM_ANCHOR_RE =
+              /\b(?:our\s+team|meet\s+(?:the\s+)?team|leadership|management|directors|about\s+us|who\s+we\s+are|founder|our\s+people)\b/i;
+            const CONTACT_ANCHOR_RE =
+              /\b(?:contact\s+us|get\s+in\s+touch|where\s+to\s+meet|find\s+us|office)\b/i;
+            const EXCLUDE_TESTIMONIAL_RE =
+              /\b(?:testimonial|reviews?|what\s+people\s+say|client\s+feedback)\b/i;
+
+            const isTestimonialContainer = (el: Element): boolean => {
+              const idCls = `${el.id ?? ""} ${typeof el.className === "string" ? el.className : ""}`;
+              if (EXCLUDE_TESTIMONIAL_RE.test(idCls)) return true;
+              if (el.tagName === "BLOCKQUOTE" || el.querySelector("blockquote")) return true;
+              return false;
+            };
+
+            const collectAnchoredText = (anchorRe: RegExp, excludeTestimonials: boolean): string => {
+              const chunks: string[] = [];
+              const seen = new Set<string>();
+              const candidates = Array.from(
+                document.querySelectorAll("section, article, div, h1, h2, h3, h4"),
+              );
+              for (const el of candidates) {
+                const tag = el.tagName;
+                const isHeading = tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4";
+                const idCls = `${el.id ?? ""} ${typeof el.className === "string" ? el.className : ""}`;
+                const headingText = isHeading ? (el.textContent ?? "") : "";
+                const matched = isHeading
+                  ? anchorRe.test(headingText)
+                  : anchorRe.test(idCls);
+                if (!matched) continue;
+                const container = isHeading
+                  ? el.closest("section, article, div") ?? el.parentElement
+                  : el;
+                if (!container) continue;
+                if (excludeTestimonials && isTestimonialContainer(container)) continue;
+                const txt = (container.textContent ?? "").replace(/\s+/g, " ").trim();
+                if (txt.length < 15 || txt.length > 4000) continue;
+                if (excludeTestimonials && EXCLUDE_TESTIMONIAL_RE.test(txt.slice(0, 120))) continue;
+                const key = txt.slice(0, 80);
+                if (!seen.has(key)) {
+                  seen.add(key);
+                  chunks.push(txt);
+                }
+                if (chunks.join(" ").length >= 2500) break;
+              }
+              return chunks.join(" ").slice(0, 2500);
+            };
+
+            const teamSectionText = collectAnchoredText(TEAM_ANCHOR_RE, true);
+            const contactSectionText = collectAnchoredText(CONTACT_ANCHOR_RE, false);
+
             const schemaTypes: string[] = [];
             const jsonLdRawAddresses: Array<Record<string, unknown>> = [];
+            const jsonLdPersons: Array<{ name: string; jobTitle: string | null }> = [];
             const jsonLdScripts = Array.from(
               document.querySelectorAll('script[type="application/ld+json"]'),
             );
@@ -365,32 +416,54 @@ export async function runBrowserRecon(
             for (const script of jsonLdScripts) {
               try {
                 const parsed = JSON.parse(script.textContent ?? "");
-                const stack: unknown[] = [parsed];
+                const stack: Array<{ node: unknown; parentIsReview: boolean }> = [
+                  { node: parsed, parentIsReview: false },
+                ];
                 while (stack.length > 0) {
-                  const node = stack.pop();
+                  const item = stack.pop();
+                  const node = item?.node;
                   if (!node || typeof node !== "object") continue;
                   if (Array.isArray(node)) {
-                    for (const item of node) stack.push(item);
+                    for (const sub of node) {
+                      stack.push({ node: sub, parentIsReview: Boolean(item?.parentIsReview) });
+                    }
                     continue;
                   }
                   const obj = node as Record<string, unknown>;
                   const t = obj["@type"];
-                  const isPostal =
-                    t === "PostalAddress" ||
-                    (Array.isArray(t) && t.includes("PostalAddress"));
+                  const typeList = typeof t === "string" ? [t] : Array.isArray(t) ? t.filter((v): v is string => typeof v === "string") : [];
+                  const isReview =
+                    Boolean(item?.parentIsReview) ||
+                    typeList.some((x) => /review|testimonial|comment/i.test(x));
+                  const isPostal = typeList.includes("PostalAddress");
                   if (isPostal) {
                     jsonLdRawAddresses.push(obj);
                   }
-                  if (typeof t === "string") schemaTypes.push(t);
-                  else if (Array.isArray(t)) {
-                    for (const v of t) {
-                      if (typeof v === "string") schemaTypes.push(v);
+                  const isPerson = typeList.includes("Person");
+                  if (isPerson && !isReview && typeof obj["name"] === "string") {
+                    const name = obj["name"].trim();
+                    if (name.length >= 3 && name.length <= 80) {
+                      jsonLdPersons.push({
+                        name,
+                        jobTitle:
+                          typeof obj["jobTitle"] === "string" && obj["jobTitle"].trim()
+                            ? obj["jobTitle"].trim()
+                            : null,
+                      });
                     }
                   }
+                  for (const x of typeList) schemaTypes.push(x);
                   if (obj["address"] && typeof obj["address"] === "object") {
-                    stack.push(obj["address"]);
+                    stack.push({ node: obj["address"], parentIsReview: isReview });
                   }
-                  if (obj["@graph"]) stack.push(obj["@graph"]);
+                  for (const personKey of ["founder", "founders", "employee", "employees", "member", "members"]) {
+                    if (obj[personKey] && typeof obj[personKey] === "object") {
+                      stack.push({ node: obj[personKey], parentIsReview: isReview });
+                    }
+                  }
+                  if (obj["@graph"]) {
+                    stack.push({ node: obj["@graph"], parentIsReview: isReview });
+                  }
                 }
               } catch {
                 // Ignore malformed JSON-LD blocks
@@ -429,9 +502,69 @@ export async function runBrowserRecon(
               imageClues,
               jsonLdRawAddresses: jsonLdRawAddresses.slice(0, 6),
               mainBodyExcerpt,
+              teamSectionText,
+              contactSectionText,
+              jsonLdPersons: jsonLdPersons.slice(0, 6),
               schemaTypes: Array.from(new Set(schemaTypes)),
               rawNavLinks,
               socialLinks,
+              perfTiming: (() => {
+                const nav = performance.getEntriesByType("navigation")[0] as
+                  | PerformanceNavigationTiming
+                  | undefined;
+                const lcpEntries = performance.getEntriesByType("largest-contentful-paint") as
+                  | Array<{ startTime?: number }>
+                  | undefined;
+                const lastLcp =
+                  lcpEntries && lcpEntries.length > 0
+                    ? lcpEntries[lcpEntries.length - 1]
+                    : undefined;
+                const resources = performance.getEntriesByType("resource") as
+                  | PerformanceResourceTiming[]
+                  | undefined;
+                let totalTransferBytes = 0;
+                let imageTransferBytes = 0;
+                const heavy: Array<{ url: string; resourceType: string; sizeKb: number }> = [];
+                for (const r of resources ?? []) {
+                  const sz = r.transferSize || r.encodedBodySize || 0;
+                  if (sz > 0) totalTransferBytes += sz;
+                  if (r.initiatorType === "img" && sz > 0) imageTransferBytes += sz;
+                  const kb = Math.round(sz / 1024);
+                  if (kb >= 150 && r.name) {
+                    heavy.push({
+                      url: r.name,
+                      resourceType: r.initiatorType || "asset",
+                      sizeKb: kb,
+                    });
+                  }
+                }
+                heavy.sort((a, b) => b.sizeKb - a.sizeKb);
+                const ttfbMs =
+                  nav && Number.isFinite(nav.responseStart) && nav.responseStart > 0
+                    ? Math.round(nav.responseStart)
+                    : null;
+                const domContentLoadedMs =
+                  nav && Number.isFinite(nav.domContentLoadedEventEnd) && nav.domContentLoadedEventEnd > 0
+                    ? Math.round(nav.domContentLoadedEventEnd)
+                    : null;
+                const loadEventMs =
+                  nav && Number.isFinite(nav.loadEventEnd) && nav.loadEventEnd > 0
+                    ? Math.round(nav.loadEventEnd)
+                    : null;
+                const measuredLcpMs =
+                  lastLcp && typeof lastLcp.startTime === "number" && lastLcp.startTime > 0
+                    ? Math.round(lastLcp.startTime)
+                    : null;
+                return {
+                  ttfbMs,
+                  domContentLoadedMs,
+                  loadEventMs,
+                  measuredLcpMs,
+                  totalTransferKb: totalTransferBytes > 0 ? Math.round(totalTransferBytes / 1024) : null,
+                  imageTransferKb: imageTransferBytes > 0 ? Math.round(imageTransferBytes / 1024) : null,
+                  topHeavyAssets: heavy.slice(0, 3),
+                };
+              })(),
             };
           });
 
@@ -478,6 +611,10 @@ export async function runBrowserRecon(
             imageClues: dom.imageClues,
             jsonLdRawAddresses: dom.jsonLdRawAddresses,
             mainBodyExcerpt: dom.mainBodyExcerpt,
+            teamSectionText: dom.teamSectionText || undefined,
+            contactSectionText: dom.contactSectionText || undefined,
+            jsonLdPersons: dom.jsonLdPersons.length > 0 ? dom.jsonLdPersons : undefined,
+            perfTiming: dom.perfTiming,
             hasViewportMeta: dom.hasViewportMeta,
             brokenAssetCount,
             hasMixedContent,

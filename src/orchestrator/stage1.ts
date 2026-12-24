@@ -1,5 +1,9 @@
 import { runBrowserRecon } from "../modules/browser-recon.js";
 import { runContactDiscovery } from "../modules/contact-discovery.js";
+import {
+  harvestAuxiliaryContactHtml,
+  selectAuxiliaryContactPages,
+} from "../modules/contact-harvester.js";
 import { runCrux } from "../modules/crux.js";
 import { runDnsHygiene } from "../modules/dns-hygiene.js";
 import { runMdnObservatory } from "../modules/mdn-observatory.js";
@@ -155,13 +159,13 @@ export async function runStage1Recon(
             reason: `Skipped because browserRecon status is "${browserRecon.status}"`,
           });
 
-    const contactPages = Array.from(capturedHtmlPages.entries())
+    const baseContactPages = Array.from(capturedHtmlPages.entries())
       .map(([url, html]) => {
         let priority = 2;
         try {
           const p = new URL(url).pathname.toLowerCase();
           if (p === "/" || p === "") priority = 0;
-          else if (/\/(contact|about|team|get-a-quote|quote|book|booking)/i.test(p)) priority = 1;
+          else if (/\/(contact|about|team|get-a-quote|quote|book|booking|privacy|popia|paia)/i.test(p)) priority = 1;
         } catch {
           priority = 2;
         }
@@ -171,7 +175,37 @@ export async function runStage1Recon(
       .slice(0, 6)
       .map(({ url, html }) => ({ url, html }));
 
-    const contactDiscovery = await runContactDiscovery(target, contactPages);
+    const auxTargets = selectAuxiliaryContactPages(
+      target.origin,
+      [
+        ...(browserRecon.data?.navLinks.map((n) => n.path) ?? []),
+        ...(multiPageCrawl.data?.pagesCrawled.map((p) => p.path) ?? []),
+      ],
+      Array.from(capturedHtmlPages.keys()),
+    );
+    const auxPages = await harvestAuxiliaryContactHtml(auxTargets);
+    for (const ap of auxPages) {
+      recordCapturedHtml(ap.url, ap.html);
+    }
+
+    const contactPages: Array<{ url: string; html: string; bucket?: string }> = [
+      ...baseContactPages,
+      ...auxPages.filter((ap) => !baseContactPages.some((bp) => bp.url === ap.url)),
+    ];
+
+    const contactDiscovery = await runContactDiscovery(target, contactPages, {
+      extraTexts: [
+        ...(browserRecon.data?.addressTexts ?? []),
+        browserRecon.data?.contactSectionText ?? "",
+      ].filter(Boolean),
+      teamSectionText: browserRecon.data?.teamSectionText,
+      contactSectionText: browserRecon.data?.contactSectionText,
+      jsonLdPersons: browserRecon.data?.jsonLdPersons,
+      mxRecords: settled[3].status === "fulfilled" ? settled[3].value.data?.mxRecords : undefined,
+      businessName: uxCroBrand.data?.brandProfile.businessName,
+      geminiApiKey: process.env["GEMINI_API_KEY"],
+      geminiModel: process.env["GEMINI_MODEL"],
+    });
 
     const modules: Stage1Modules = {
       browserRecon,
@@ -201,6 +235,11 @@ export async function runStage1Recon(
         html,
       })),
     });
+    for (const cd of contactDiscovery.data?.contactDiagnostics ?? []) {
+      if (!discoveryDiagnostics.some((d) => d.code === cd.code)) {
+        discoveryDiagnostics.push(cd);
+      }
+    }
 
     return {
       schemaVersion: "1.0.0",

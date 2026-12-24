@@ -1,3 +1,5 @@
+import { buildSaLocalCitationChecklist } from "../analysis/local-citations.js";
+import { resolveEffectiveSpeedProfile } from "../analysis/speed-waterfall.js";
 import type { AgencyBrandingConfig } from "../config/branding.js";
 import type { FullAuditReport } from "../orchestrator/full-audit.js";
 import { dedupeSecurityHeaders } from "../synthesis/evidence-packer.js";
@@ -177,7 +179,21 @@ export function renderFullDossierHtml(params: {
     ["Mobile tap targets", cro ? cro.smallTapTargetsCount <= 2 : undefined, cro ? `${cro.smallTapTargetsCount} cramped` : "N/A"],
   ];
 
-  const clientLcpSec = parseLcpSec(speed?.mobileLcpDisplay);
+  const effectiveSpeed =
+    v3?.effectiveSpeed ?? resolveEffectiveSpeedProfile(report.stage1.modules);
+  const localCitations =
+    v3?.localCitations ??
+    buildSaLocalCitationChecklist({
+      brandReputation: brandRep,
+      socialActivity: social,
+      browserRecon: report.stage1.modules.browserRecon.data,
+    });
+  const effectiveMobileScore = speed?.mobilePerformance ?? effectiveSpeed.effectiveScore;
+  const effectiveMobileLcpDisplay =
+    effectiveSpeed.mobileLcpDisplay !== "N/A"
+      ? effectiveSpeed.mobileLcpDisplay
+      : speed?.mobileLcpDisplay ?? "N/A";
+  const clientLcpSec = effectiveSpeed.mobileLcpSeconds ?? parseLcpSec(speed?.mobileLcpDisplay);
   const fasterRivals = serp.competitorMatrix
     .filter((r) => r.role === "competitor")
     .map((r) => ({ domain: r.domain, lcpSec: parseLcpSec(r.mobileLcp.display) }))
@@ -212,20 +228,25 @@ export function renderFullDossierHtml(params: {
   ];
   const topCulprits = (speed?.topCulprits ?? []).slice(0, 5);
 
-  const reviewRows = [
+  const rawReviewRows = [
     {
       label: clientName,
       value: brandRep?.prospectGbp.reviewCount ?? null,
       subLabel: brandRep?.prospectGbp.rating ? `${brandRep.prospectGbp.rating}/5 rating` : undefined,
       isClient: true,
     },
-    ...(brandRep?.competitorReviews ?? []).slice(0, 3).map((cr) => ({
-      label: cr.domain,
-      value: cr.reviewCount,
-      subLabel: cr.rating ? `${cr.rating}/5 rating` : undefined,
-      isClient: false,
-    })),
+    ...(brandRep?.competitorReviews ?? [])
+      .filter((cr) => cr.reviewCount !== null)
+      .slice(0, 3)
+      .map((cr) => ({
+        label: cr.domain,
+        value: cr.reviewCount,
+        subLabel: cr.rating ? `${cr.rating}/5 rating` : undefined,
+        isClient: false,
+      })),
   ];
+  const reviewRows = rawReviewRows.filter((r) => r.value !== null || r.isClient);
+  const hasRivalReviews = reviewRows.some((r) => !r.isClient && r.value !== null);
   const hasReviewData =
     Boolean(brandRep?.prospectGbp.found) || reviewRows.some((r) => r.value !== null && r.value > 0);
   const hasRichWayback = Boolean(wb && wb.monthlyTimeline.length > 1);
@@ -239,6 +260,7 @@ export function renderFullDossierHtml(params: {
       isClient: r.role === "prospect",
     };
   });
+  const hasAuthorityData = authRows.some((r) => r.value !== null && Number.isFinite(r.value));
 
   const crawledPages = (crawl?.pagesCrawled ?? []).slice(0, 8);
   const gaps = serp.missingMoneyPages.slice(0, 6);
@@ -445,7 +467,7 @@ export function renderFullDossierHtml(params: {
       <div style="display:grid;grid-template-columns:repeat(${crux ? 4 : 3},1fr);gap:7px;">
         <div class="card" style="text-align:center;padding:6px;">
           <div style="font-size:7.6px;color:#64748B;font-weight:500;">Mobile score (vs. 90+ target)</div>
-          <div style="font-size:16px;font-weight:600;color:${branding.primaryDark};">${speed?.mobilePerformance !== null && speed?.mobilePerformance !== undefined ? `${speed.mobilePerformance}/100` : "N/A"}</div>
+          <div style="font-size:16px;font-weight:600;color:${branding.primaryDark};">${effectiveMobileScore !== null && effectiveMobileScore !== undefined ? `${effectiveMobileScore}/100` : "N/A"}</div>
         </div>
         <div class="card" style="text-align:center;padding:6px;">
           <div style="font-size:7.6px;color:#64748B;font-weight:500;">Desktop score (vs. 90+ target)</div>
@@ -453,7 +475,8 @@ export function renderFullDossierHtml(params: {
         </div>
         <div class="card" style="text-align:center;padding:6px;">
           <div style="font-size:7.6px;color:#64748B;font-weight:500;">Mobile LCP (vs. 2.5s target)</div>
-          <div style="font-size:16px;font-weight:600;color:${branding.primaryDark};">${esc(speed?.mobileLcpDisplay ?? "N/A")}</div>
+          <div style="font-size:16px;font-weight:600;color:${branding.primaryDark};">${esc(effectiveMobileLcpDisplay)}</div>
+          <div style="font-size:6.8px;color:#64748B;">${esc(effectiveSpeed.sourceLabel)}</div>
         </div>
         ${
           crux
@@ -464,6 +487,14 @@ export function renderFullDossierHtml(params: {
             : ""
         }
       </div>
+
+      ${
+        ads?.adSpendLeakWarning && ads.adSpendLeakReason
+          ? `<div class="card" style="padding:6px 9px;background:#FEF2F2;border-color:#FECACA;color:#991B1B;font-size:8px;">
+              <span style="font-weight:600;">Paid Ad-Spend Leak Warning:</span> ${esc(ads.adSpendLeakReason)}
+            </div>`
+          : ""
+      }
 
       <div class="grid-2" style="gap:8px;">
         <div class="card" style="padding:7px 9px;">
@@ -495,7 +526,23 @@ export function renderFullDossierHtml(params: {
                     .join("")}
                 </tbody>
               </table>`
-            : `<div style="font-size:8.2px;color:#64748B;">No major speed bottlenecks surfaced in lab telemetry.</div>`
+            : effectiveSpeed.bottlenecks.length > 0
+              ? `<table class="clean">
+                  <thead><tr><th>Detected bottleneck</th><th>File or asset</th><th>Detail</th></tr></thead>
+                  <tbody>
+                    ${effectiveSpeed.bottlenecks
+                      .slice(0, 4)
+                      .map(
+                        (b) => `<tr>
+                          <td style="font-weight:500;">${esc(b.title)}</td>
+                          <td style="font-family:monospace;font-size:7.5px;color:#475569;overflow-wrap:anywhere;">${esc(b.asset ?? "Page-wide")}</td>
+                          <td>${esc(b.detail)}</td>
+                        </tr>`,
+                      )
+                      .join("")}
+                  </tbody>
+                </table>`
+              : `<div style="font-size:8.2px;color:#64748B;">No major speed bottlenecks surfaced in lab telemetry.</div>`
         }
       </div>
     </div>
@@ -515,6 +562,7 @@ export function renderFullDossierHtml(params: {
                 hasReviewData
                   ? `<div class="card" style="padding:7px 9px;">
                       ${renderComparisonBarsSvg("Google Business Profile reviews (you vs. rivals)", reviewRows, "reviews", clientName, branding.accentColor)}
+                      ${!hasRivalReviews ? `<div style="font-size:7.3px;color:#64748B;margin-top:3px;">Competitor Google review counts were unavailable for this search.</div>` : ""}
                       <div style="font-size:7.6px;color:#475569;margin-top:4px;">
                         ${
                           brandRep?.prospectGbp.found
@@ -566,6 +614,29 @@ export function renderFullDossierHtml(params: {
                   ${badge}
                 </div>
                 <div style="font-size:7.3px;color:#475569;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ch.handle ?? ch.status.replace(/_/g, " "))}</div>
+              </div>`;
+            })
+            .join("")}
+        </div>
+      </div>
+
+      <div class="card" style="padding:7px 9px;">
+        <div class="section-title">SA local trust &amp; citation footprint</div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:5px;">
+          ${localCitations
+            .map((cit) => {
+              const cls =
+                cit.status === "verified"
+                  ? "pill-quick"
+                  : cit.status === "linked"
+                    ? "pill-accent"
+                    : "pill-critical";
+              return `<div style="border:1px solid #E2E8F0;border-radius:5px;padding:4px 6px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                  <span style="font-size:7.8px;font-weight:600;color:#03192A;">${esc(cit.platform)}</span>
+                  <span class="pill ${cls}">${esc(cit.status === "verified" ? "Verified" : cit.status === "linked" ? "Linked" : "Missing")}</span>
+                </div>
+                <div style="font-size:7px;color:#475569;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(cit.detail)}</div>
               </div>`;
             })
             .join("")}
@@ -647,9 +718,15 @@ export function renderFullDossierHtml(params: {
         </div>
       </div>
 
-      <div class="card" style="padding:7px 9px;">
-        ${renderComparisonBarsSvg("Website authority score (0–10 scale)", authRows, "/10", bundle.prospectDomain, branding.accentColor)}
-      </div>
+      ${
+        hasAuthorityData
+          ? `<div class="card" style="padding:7px 9px;">
+              ${renderComparisonBarsSvg("Website authority score (0–10 scale)", authRows, "/10", bundle.prospectDomain, branding.accentColor)}
+            </div>`
+          : `<div class="card" style="padding:6px 9px;">
+              <div style="font-size:7.8px;color:#64748B;">Domain authority scores were unavailable from the external registry during this run.</div>
+            </div>`
+      }
 
       <div class="card" style="padding:6px 8px;">
         <div class="section-title">Competitor benchmark matrix</div>

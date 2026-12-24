@@ -1,3 +1,5 @@
+import { buildSaLocalCitationChecklist } from "../analysis/local-citations.js";
+import { resolveEffectiveSpeedProfile } from "../analysis/speed-waterfall.js";
 import { hasEntitySchema } from "../constants/schema-types.js";
 import { cleanBrandDisplayName } from "../modules/ux-cro-brand.js";
 import type { FullAuditReport } from "../orchestrator/full-audit.js";
@@ -375,6 +377,12 @@ export function packVerifiedEvidence(report: FullAuditReport): VerifiedEvidenceB
         ...(wb ? { waybackHistory: wb } : {}),
         ...(report.v3HealthScore ? { v3HealthScore: report.v3HealthScore } : {}),
         ...(report.decisionEngine ? { decisionEngine: report.decisionEngine } : {}),
+        effectiveSpeed: resolveEffectiveSpeedProfile(m),
+        localCitations: buildSaLocalCitationChecklist({
+          brandReputation: brandRep,
+          socialActivity: soc,
+          browserRecon: br,
+        }),
         ...(report.stage1.discoveryDiagnostics?.length
           ? { discoveryDiagnostics: report.stage1.discoveryDiagnostics }
           : {}),

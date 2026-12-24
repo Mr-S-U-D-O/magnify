@@ -41,8 +41,9 @@ function renderFixCard(fix: ClientFixCard, accentColor: string): string {
         <span class="pill" style="background:#F8FAFC;color:#475569;border:1px solid #E2E8F0;">${esc(fix.effort)}</span>
       </div>
     </div>
-    <div style="font-size:8.2px;color:#334155;margin-bottom:2px;"><span style="font-weight:500;color:#03192A;">Finding:</span> ${esc(fix.whatWeFound)}</div>
-    <div style="font-size:8.2px;color:#0F172A;margin-bottom:3px;"><span style="font-weight:500;color:#03192A;">Impact:</span> ${esc(fix.whyItMatters)}</div>
+    <div style="font-size:8.2px;color:#334155;margin-bottom:2px;"><span style="font-weight:500;color:#03192A;">What we found:</span> ${esc(fix.whatWeFound)}</div>
+    <div style="font-size:8.2px;color:#0F172A;margin-bottom:2px;"><span style="font-weight:500;color:#03192A;">Why this costs you enquiries:</span> ${esc(fix.whyItHurts || fix.whyItMatters)}</div>
+    ${fix.whatFixingMeans ? `<div style="font-size:8.1px;color:#15803D;margin-bottom:3px;"><span style="font-weight:600;">What fixing it unlocks:</span> ${esc(fix.whatFixingMeans)}</div>` : ""}
     <ol style="margin:0;padding-left:14px;font-size:8px;color:#334155;">
       ${fix.steps.slice(0, 3).map((s) => `<li style="margin-bottom:1px;">${esc(s)}</li>`).join("")}
     </ol>

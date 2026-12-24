@@ -350,6 +350,7 @@ export const DASHBOARD_SHEET_TABLE_JS = `
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">' +
           '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
             '<button type="button" class="btn btn-sm" id="btn-em-copy-body">Copy message</button>' +
+            '<button type="button" class="btn btn-sm" id="btn-em-copy-wa" hidden>Copy WA text</button>' +
             '<a class="btn btn-sm" id="btn-em-brief-pdf" href="#" target="_blank">Download 2-page PDF</a>' +
           '</div>' +
           '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
@@ -422,6 +423,17 @@ export const DASHBOARD_SHEET_TABLE_JS = `
         (c
           ? '<div style="display:flex;gap:4px;align-items:center"><input class="gsheet-cell-input gsheet-cemail-input mono" data-edit-cemail="' + esc(l.id) + '" data-contact-id="' + esc(c.id) + '" value="' + esc(c.email) + '" /><button type="button" class="gsheet-btn" data-update-contact="' + esc(l.id) + '" data-contact-id="' + esc(c.id) + '">Save</button></div>'
           : '<div style="display:flex;gap:4px;align-items:center"><input class="gsheet-cell-input gsheet-cemail-input mono" data-new-cemail="' + esc(l.id) + '" placeholder="email@domain..." /><button type="button" class="gsheet-btn" data-save-contact="' + esc(l.id) + '">Save</button></div>') +
+        (row.decisionMaker
+          ? '<div style="font-size:11px;color:#475569;margin-top:2px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
+              '<span class="badge badge-neutral" title="Source: ' + esc(row.decisionMaker.source || 'site') + '">' +
+                esc(row.decisionMaker.fullName) +
+                (row.decisionMaker.roleTitle ? ' · ' + esc(row.decisionMaker.roleTitle) : '') +
+              '</span>' +
+              (row.decisionMaker.linkedinUrl
+                ? '<a class="gsheet-link" href="' + esc(row.decisionMaker.linkedinUrl) + '" target="_blank" rel="noopener noreferrer">in</a>'
+                : '') +
+            '</div>'
+          : '') +
       '</td>' +
       '<td class="num mono">' + (scoreVal != null ? '<span class="badge ' + scoreClass(scoreVal) + '">' + scoreVal + '</span>' : '—') + '</td>' +
       '<td><span class="badge badge-neutral">' + esc(icpTier) + '</span></td>' +
@@ -437,9 +449,14 @@ export const DASHBOARD_SHEET_TABLE_JS = `
         '</select>' +
       '</td>' +
       '<td>' +
-        (hasAudit
-          ? '<button type="button" class="gsheet-btn" data-open-email="' + esc(l.id) + '">' + esc(emailBtnLabel) + '</button>'
-          : '<span class="gsheet-muted">—</span>') +
+        '<div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">' +
+          (hasAudit
+            ? '<button type="button" class="gsheet-btn" data-open-email="' + esc(l.id) + '">' + esc(emailBtnLabel) + '</button>'
+            : '<span class="gsheet-muted">—</span>') +
+          (row.whatsappOutreachUrl
+            ? '<a class="gsheet-btn" style="text-decoration:none;color:#15803D;border-color:#86EFAC;background:#F0FDF4" href="' + esc(row.whatsappOutreachUrl) + '" target="_blank" rel="noopener noreferrer" title="Open manual WhatsApp intro (' + esc(row.whatsappNumber || '') + ')">WhatsApp</a>'
+            : '') +
+        '</div>' +
       '</td>' +
       '<td>' + micrositeCell + '</td>' +
       '<td class="num mono">' + (a ? a.micrositeViewsCount : 0) + ' / ' + (o.openCount || 0) + '</td>' +

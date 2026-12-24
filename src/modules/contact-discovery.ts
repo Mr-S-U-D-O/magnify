@@ -1,14 +1,23 @@
-import type { ContactDiscoveryData, ModuleResult, ModuleStatus, NormalizedTarget } from "../types/audit.js";
+import type {
+  ContactDiscoveryData,
+  DiscoveryDiagnostic,
+  ModuleResult,
+  ModuleStatus,
+  NormalizedTarget,
+} from "../types/audit.js";
 import { resolveMxOverDoh } from "../utils/edge-fetch.js";
 import {
   DISPOSABLE_EMAIL_DOMAINS,
+  detectEmailGateway,
   discoverContactsFromHtml,
   EMAIL_SYNTAX_RE,
   extractPhonesFromHtml,
+  extractSaPhoneChannels,
   getEmailPriorityRank,
   type ContactVerificationStatus,
   type DiscoveredContact,
 } from "./contact-parser.js";
+import { extractOnSiteDecisionMaker } from "./decision-maker.js";
 
 export {
   classifyEmailType,
@@ -137,8 +146,20 @@ function buildContactResult(
 
 export async function runContactDiscovery(
   target: NormalizedTarget,
-  pages: Array<{ url: string; html: string }>,
-  options: { verifierAdapter?: EmailVerifierAdapter; fetchFn?: typeof fetch } = {},
+  pages: Array<{ url: string; html: string; bucket?: string }>,
+  options: {
+    verifierAdapter?: EmailVerifierAdapter;
+    fetchFn?: typeof fetch;
+    extraTexts?: string[];
+    teamSectionText?: string;
+    contactSectionText?: string;
+    jsonLdPersons?: Array<{ name: string; jobTitle: string | null }>;
+    jsonLdPoisoned?: boolean;
+    mxRecords?: string[];
+    businessName?: string;
+    geminiApiKey?: string;
+    geminiModel?: string;
+  } = {},
 ): Promise<ModuleResult<ContactDiscoveryData>> {
   const startedAtMs = Date.now();
   if (pages.length === 0) {
@@ -153,8 +174,13 @@ export async function runContactDiscovery(
       fetchFn: options.fetchFn,
     });
 
+    const phoneChannels = extractSaPhoneChannels([
+      ...pages.map((p) => ({ html: p.html })),
+      ...(options.extraTexts ?? []).map((t) => ({ text: t })),
+    ]);
+
     const phonesByDigits = new Map<string, string>();
-    let whatsappUrl: string | null = null;
+    let whatsappUrl: string | null = phoneChannels.whatsappClickableUrl;
     for (const p of pages) {
       const phoneInfo = extractPhonesFromHtml(p.html);
       if (!whatsappUrl && phoneInfo.whatsappUrl) {
@@ -167,6 +193,71 @@ export async function runContactDiscovery(
         }
       }
     }
+    for (const ph of [...phoneChannels.mobileNumbers, ...phoneChannels.landlineNumbers]) {
+      const digits = ph.replace(/\D/g, "");
+      if (digits && !phonesByDigits.has(digits)) {
+        phonesByDigits.set(digits, ph);
+      }
+    }
+
+    const decisionMaker = await extractOnSiteDecisionMaker({
+      pages,
+      teamSectionText: options.teamSectionText,
+      contactSectionText: options.contactSectionText,
+      jsonLdPersons: options.jsonLdPersons,
+      jsonLdPoisoned: options.jsonLdPoisoned,
+      contacts,
+      businessName: options.businessName,
+      geminiApiKey: options.geminiApiKey,
+      geminiModel: options.geminiModel,
+    });
+
+    if (decisionMaker && contacts[0]) {
+      if (!contacts[0].fullName) contacts[0].fullName = decisionMaker.fullName;
+      if (!contacts[0].firstName) contacts[0].firstName = decisionMaker.firstName;
+      if (!contacts[0].roleTitle && decisionMaker.roleTitle) {
+        contacts[0].roleTitle = decisionMaker.roleTitle;
+      }
+    }
+
+    const contactDiagnostics: DiscoveryDiagnostic[] = [];
+    if (phoneChannels.whatsappTextNumber && !phoneChannels.whatsappClickableUrl) {
+      contactDiagnostics.push({
+        code: "WHATSAPP_TEXT_ONLY",
+        severity: "high",
+        clientTitle: "WhatsApp number is plain text instead of a 1-tap wa.me link",
+        verifiedEvidence: `Found plain-text WhatsApp number ${phoneChannels.whatsappTextNumber} with no clickable wa.me button.`,
+        businessImpact:
+          "Mobile visitors have to copy-paste your number manually instead of tapping once to start a quote chat.",
+        recommendedFix: `Link your WhatsApp button directly to https://wa.me/${phoneChannels.whatsappTextNumber.replace(/\D/g, "")}.`,
+      });
+    }
+
+    const primaryContact = contacts.find((c) => c.isPrimary) ?? contacts[0] ?? null;
+    if (!primaryContact) {
+      contactDiagnostics.push({
+        code: "NO_PUBLIC_EMAIL_FOUND",
+        severity: "medium",
+        clientTitle: "No public business email address found on site",
+        verifiedEvidence: `Scanned ${pages.length} page(s) on ${target.registrableDomain} with no public email address exposed.`,
+        businessImpact:
+          "Some B2B buyers and procurement teams prefer emailing a direct quote request over web forms.",
+        recommendedFix:
+          "Publish a verified domain email (e.g., quotes@ or info@) on your Contact page.",
+      });
+    } else if (!primaryContact.email.endsWith(`@${target.registrableDomain}`)) {
+      contactDiagnostics.push({
+        code: "PERSONAL_EMAIL_ON_BUSINESS_SITE",
+        severity: "medium",
+        clientTitle: "Free personal inbox used instead of a branded domain email",
+        verifiedEvidence: `Primary public email is ${primaryContact.email} instead of an @${target.registrableDomain} address.`,
+        businessImpact:
+          "Branded domain email builds stronger trust with local homeowners and commercial clients.",
+        recommendedFix: `Set up a branded mailbox on ${target.registrableDomain} with SPF and DMARC.`,
+      });
+    }
+
+    const emailGateway = detectEmailGateway(options.mxRecords ?? []);
 
     return buildContactResult(
       "ok",
@@ -175,6 +266,10 @@ export async function runContactDiscovery(
         phones: Array.from(phonesByDigits.values()),
         whatsappUrl,
         pagesScanned: pages.length,
+        decisionMaker,
+        emailGateway,
+        phoneChannels,
+        contactDiagnostics,
       },
       startedAtMs,
     );

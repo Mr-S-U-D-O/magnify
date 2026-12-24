@@ -23,6 +23,10 @@ import {
   createTwoStepGmailDraft,
   TwoStepOutreachError,
 } from "../../../outreach/two-step-outreach.js";
+import {
+  buildWhatsAppOutreachMessage,
+  buildWhatsAppOutreachUrl,
+} from "../../../outreach/whatsapp-helper.js";
 import type { IcpTier } from "../../../scoring/icp-fit.js";
 import {
   createOutreachHelpers,
@@ -102,10 +106,59 @@ export function createSheetRoutes(config: OutreachApiConfig) {
       const crmOutreach = getCrmOutreachFromAudit(latestAudit);
       const summary = parseEvidenceSummary(latestAudit?.evidenceSummaryJson ?? null);
       const aiCrmFields = (summary["aiCrmFields"] as AiCrmFields | undefined) ?? null;
+      const dossierBreakdown =
+        (summary["dossierBreakdown"] as Record<string, unknown> | undefined) ?? null;
+      const phoneChannels =
+        (dossierBreakdown?.["phoneChannels"] as
+          | {
+              primaryOutreachPhone?: string | null;
+              primaryOutreachChannel?: string | null;
+            }
+          | undefined) ?? null;
+      const dmBreakdown =
+        (dossierBreakdown?.["decisionMaker"] as
+          | {
+              fullName?: string;
+              firstName?: string;
+              roleTitle?: string | null;
+              source?: string;
+              linkedinUrl?: string | null;
+            }
+          | undefined) ?? null;
+      const whatsappNumber = phoneChannels?.primaryOutreachPhone ?? null;
+      const whatsappSource = phoneChannels?.primaryOutreachChannel ?? null;
+      const waMsgInput = {
+        firstName: primaryContact?.firstName ?? dmBreakdown?.firstName ?? null,
+        businessName: lead.companyName,
+        domain: lead.registrableDomain,
+        topFinding: aiCrmFields?.topFindings ?? null,
+        operatorName: op.displayName || "Magnify",
+      };
+      const whatsappOutreachUrl =
+        whatsappSource && whatsappSource !== "landline"
+          ? buildWhatsAppOutreachUrl(whatsappNumber, waMsgInput)
+          : null;
+      const whatsappOutreachMessage = whatsappOutreachUrl
+        ? buildWhatsAppOutreachMessage(waMsgInput)
+        : null;
+      const decisionMaker = primaryContact?.fullName || dmBreakdown?.fullName
+        ? {
+            fullName: primaryContact?.fullName ?? dmBreakdown?.fullName ?? "",
+            firstName: primaryContact?.firstName ?? dmBreakdown?.firstName ?? "",
+            roleTitle: primaryContact?.roleTitle ?? dmBreakdown?.roleTitle ?? null,
+            source: dmBreakdown?.source ?? "site",
+            linkedinUrl: primaryContact?.linkedinUrl ?? dmBreakdown?.linkedinUrl ?? null,
+          }
+        : null;
 
       return {
         lead,
         primaryContact,
+        decisionMaker,
+        whatsappNumber,
+        whatsappSource,
+        whatsappOutreachUrl,
+        whatsappOutreachMessage,
         latestAudit: latestAudit
           ? {
               id: latestAudit.id,

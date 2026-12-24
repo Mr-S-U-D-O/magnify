@@ -1,9 +1,11 @@
 import path from "node:path";
 import { hasEntitySchema } from "../constants/schema-types.js";
 import { runDecisionEngine } from "../analysis/decision-engine.js";
+import { resolveEffectiveSpeedProfile } from "../analysis/speed-waterfall.js";
 import { computePageGapDiff, type PageGapDiffResult } from "../analysis/page-gap-diff.js";
 import { addCustomBlockedDomain } from "../constants/directory-blocklist.js";
 import { runBrandReputationRecon } from "../modules/brand-reputation.js";
+import { enrichDecisionMakerFromSerp } from "../modules/decision-maker.js";
 import { cleanBrandDisplayName } from "../modules/ux-cro-brand.js";
 import { runBrowserRecon } from "../modules/browser-recon.js";
 import { runDnsHygiene } from "../modules/dns-hygiene.js";
@@ -823,6 +825,29 @@ export async function runFullAudit(
       stage1.locationResolution = locationResolution;
     }
 
+    if (stage1.modules.contactDiscovery?.data) {
+      const cdData = stage1.modules.contactDiscovery.data;
+      const enrichedDm = await enrichDecisionMakerFromSerp({
+        existingDecisionMaker: cdData.decisionMaker ?? null,
+        serpProvider: serpRes.provider,
+        cleanBusinessName: cleanBrandName,
+        registrableDomain: stage1.target.registrableDomain,
+        metro: locationResolution?.metro,
+        country,
+        bypassCache,
+      });
+      if (enrichedDm) {
+        cdData.decisionMaker = enrichedDm;
+        if (cdData.contacts[0]) {
+          if (!cdData.contacts[0].fullName) cdData.contacts[0].fullName = enrichedDm.fullName;
+          if (!cdData.contacts[0].firstName) cdData.contacts[0].firstName = enrichedDm.firstName;
+          if (!cdData.contacts[0].roleTitle && enrichedDm.roleTitle) {
+            cdData.contacts[0].roleTitle = enrichedDm.roleTitle;
+          }
+        }
+      }
+    }
+
     const queryInfo =
       stage1.evidenceBag && locationResolution
         ? await buildAdaptiveQueryLadder({
@@ -1236,17 +1261,70 @@ export async function runFullAudit(
       }
     }
 
+    if (brandReputation.status === "ok" && brandReputation.data) {
+      const seenPaa = new Set<string>();
+      const mergedPaa: Array<{ question: string; snippet?: string }> = [];
+      const seenRel = new Set<string>();
+      const mergedRel: string[] = [];
+
+      for (const gs of googleSerps) {
+        for (const p of gs.peopleAlsoAsk ?? []) {
+          const k = p.question.trim().toLowerCase();
+          if (k && !seenPaa.has(k)) {
+            seenPaa.add(k);
+            mergedPaa.push(p);
+          }
+        }
+        for (const r of gs.relatedSearches ?? []) {
+          const k = r.trim().toLowerCase();
+          if (k && !seenRel.has(k)) {
+            seenRel.add(k);
+            mergedRel.push(r.trim());
+          }
+        }
+      }
+      for (const p of brandReputation.data.peopleAlsoAsk ?? []) {
+        const k = p.question.trim().toLowerCase();
+        if (k && !seenPaa.has(k)) {
+          seenPaa.add(k);
+          mergedPaa.push(p);
+        }
+      }
+      for (const r of brandReputation.data.relatedSearches ?? []) {
+        const k = r.trim().toLowerCase();
+        if (k && !seenRel.has(k)) {
+          seenRel.add(k);
+          mergedRel.push(r.trim());
+        }
+      }
+      if (mergedPaa.length > 0) {
+        brandReputation.data.peopleAlsoAsk = mergedPaa.slice(0, 6);
+      }
+      if (mergedRel.length > 0) {
+        brandReputation.data.relatedSearches = mergedRel.slice(0, 6);
+      }
+    }
+
     const socialActivity = await runSocialActivity(stage1.target, {
       bypassCache,
       domSocialUrls: stage1.modules.browserRecon.data?.socialLinks ?? [],
       serpSocialUrls: brandReputation.data?.discoveredSocialUrls ?? [],
     });
 
+    const effectiveSpeed = resolveEffectiveSpeedProfile(stage1.modules);
+    const hasWhatsAppTextOnly = Boolean(
+      stage1.modules.contactDiscovery?.data?.contactDiagnostics?.some(
+        (d) => d.code === "WHATSAPP_TEXT_ONLY",
+      ),
+    );
     const paidAdSignals = runPaidAdSignals({
       target: stage1.target,
       browserRecon: stage1.modules.browserRecon.data,
       uxCroBrand: stage1.modules.uxCroBrand?.data,
       pagespeed: stage1.modules.pagespeed.data,
+      effectiveSpeed,
+      hasWhatsAppTextOnly,
+      h1Count: stage1.modules.browserRecon.data?.h1Count,
       paidAds: googleSerp.data?.paidAds,
     });
 

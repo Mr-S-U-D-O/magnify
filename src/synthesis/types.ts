@@ -7,11 +7,13 @@ import type {
   CroAuditData,
   DecisionEngineResult,
   DiscoveryDiagnostic,
+  EffectiveSpeedProfile,
   HealthScoreBreakdown,
   LocationResolutionResult,
   ModuleStatus,
   MultiPageCrawlSummary,
   PaidAdSignalsData,
+  SaLocalCitationItem,
   SocialActivityData,
   SpeedCulprit,
   V3HealthScoreBreakdown,
@@ -152,6 +154,8 @@ export interface VerifiedEvidenceBundle {
     waybackHistory?: WaybackHistoryData;
     v3HealthScore?: V3HealthScoreBreakdown;
     decisionEngine?: DecisionEngineResult;
+    effectiveSpeed?: EffectiveSpeedProfile;
+    localCitations?: SaLocalCitationItem[];
     discoveryDiagnostics?: DiscoveryDiagnostic[];
     locationResolution?: LocationResolutionResult;
     outreachSnippets?: {
@@ -172,6 +176,8 @@ export interface ClientFixCard {
   title: string;
   whatWeFound: string;
   whyItMatters: string;
+  whyItHurts?: string;
+  whatFixingMeans?: string;
   steps: string[];
   copyPasteSnippet?: string;
 }
@@ -212,6 +218,8 @@ export const ClientFixCardSchema = z.object({
   title: z.string().min(1),
   whatWeFound: z.string().min(1),
   whyItMatters: z.string().min(1),
+  whyItHurts: z.string().nullable().optional().transform((v) => v ?? undefined),
+  whatFixingMeans: z.string().nullable().optional().transform((v) => v ?? undefined),
   steps: z.array(z.string().min(1)).min(2).max(3),
   copyPasteSnippet: z.string().nullable().optional().transform((v) => v ?? undefined),
 });

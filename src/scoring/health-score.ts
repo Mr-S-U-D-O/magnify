@@ -1,3 +1,4 @@
+import { resolveEffectiveSpeedProfile } from "../analysis/speed-waterfall.js";
 import { ENTITY_SCHEMA_TYPES } from "../constants/schema-types.js";
 import type {
   BrandReputationData,
@@ -58,35 +59,47 @@ function scoreSpeedAndCwv(modules: Stage1Modules): {
   score: number | null;
   reasons: string[];
 } {
-  const psi = modules.pagespeed;
-  const crux = modules.crux;
-
-  if (psi.status !== "ok" || !psi.data?.mobile) {
+  const effective = resolveEffectiveSpeedProfile(modules);
+  if (effective.source === "unavailable" || effective.effectiveScore === null) {
     return {
       included: false,
       score: null,
-      reasons: [`Excluded: Mobile PageSpeed unavailable (${psi.status})`],
+      reasons: [
+        `Excluded: Mobile speed unavailable (PSI ${modules.pagespeed.status}, CrUX ${modules.crux.status})`,
+      ],
     };
   }
 
   const reasons: string[] = [];
-  let score = psi.data.mobile.scores.performance ?? 50;
-  reasons.push(`Mobile PSI Performance: ${score}/100`);
+  let score = effective.effectiveScore;
 
-  if (crux.status === "ok" && crux.data) {
-    const ratings = [crux.data.lcp.rating, crux.data.inp.rating, crux.data.cls.rating];
-    const goodCount = ratings.filter((r) => r === "good").length;
-    const poorCount = ratings.filter((r) => r === "poor").length;
-    if (goodCount === 3) {
-      score += 10;
-      reasons.push("CrUX field vitals: all 3 good (+10)");
-    } else if (poorCount > 0) {
-      const penalty = poorCount * 5;
-      score -= penalty;
-      reasons.push(`CrUX field vitals: ${poorCount} poor (-${penalty})`);
+  if (effective.source === "pagespeed_and_crux") {
+    reasons.push(`Mobile PSI Performance: ${score}/100`);
+    const crux = modules.crux;
+    if (crux.status === "ok" && crux.data) {
+      const ratings = [crux.data.lcp.rating, crux.data.inp.rating, crux.data.cls.rating];
+      const goodCount = ratings.filter((r) => r === "good").length;
+      const poorCount = ratings.filter((r) => r === "poor").length;
+      if (goodCount === 3) {
+        score += 10;
+        reasons.push("CrUX field vitals: all 3 good (+10)");
+      } else if (poorCount > 0) {
+        const penalty = poorCount * 5;
+        score -= penalty;
+        reasons.push(`CrUX field vitals: ${poorCount} poor (-${penalty})`);
+      }
     }
-  } else {
-    reasons.push(`CrUX field data ${crux.status} (scored on Lab PSI only)`);
+  } else if (effective.source === "crux_field") {
+    reasons.push(
+      `Scored from Chrome real-user mobile LCP (${effective.mobileLcpDisplay}, ${effective.lcpRating}) — PageSpeed Lab ${modules.pagespeed.status}`,
+    );
+  } else if (effective.source === "pagespeed_lab") {
+    reasons.push(`Mobile PSI Performance: ${score}/100`);
+    reasons.push(`CrUX field data ${modules.crux.status} (scored on Lab PSI only)`);
+  } else if (effective.source === "playwright_live") {
+    reasons.push(
+      `Scored from live browser load check (${effective.mobileLcpDisplay}) — PSI & CrUX unavailable`,
+    );
   }
 
   return { included: true, score: clamp100(score), reasons };

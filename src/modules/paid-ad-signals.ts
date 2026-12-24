@@ -1,6 +1,7 @@
 import type { SerpPaidAdEntry } from "../serp/types.js";
 import type {
   BrowserReconData,
+  EffectiveSpeedProfile,
   ModuleResult,
   NormalizedTarget,
   PageSpeedData,
@@ -16,6 +17,9 @@ export interface PaidAdSignalsInput {
   browserRecon: BrowserReconData | null;
   uxCroBrand?: UxCroBrandData | null;
   pagespeed?: PageSpeedData | null;
+  effectiveSpeed?: EffectiveSpeedProfile | null;
+  hasWhatsAppTextOnly?: boolean;
+  h1Count?: number;
   paidAds?: SerpPaidAdEntry[];
 }
 
@@ -62,20 +66,39 @@ export function computePaidAdSignals(input: PaidAdSignalsInput): PaidAdSignalsDa
 
   const hasActivePaidPixels =
     adPixels.includes("Google Ads") || adPixels.includes("Meta Pixel");
-  const mobPerf = input.pagespeed?.mobile?.scores.performance ?? null;
+  const mobPerf =
+    input.effectiveSpeed?.effectiveScore ?? input.pagespeed?.mobile?.scores.performance ?? null;
+  const effLcpSec = input.effectiveSpeed?.mobileLcpSeconds ?? null;
   const weakAboveFoldCta = cro ? !cro.hasAboveFoldCtaMobile || !cro.hasAboveFoldCtaDesktop : false;
+  const missingH1 = (input.h1Count ?? input.browserRecon?.h1Count ?? 1) === 0;
+  const waTextOnly = Boolean(input.hasWhatsAppTextOnly);
 
   let adSpendLeakWarning = false;
   let adSpendLeakReason: string | null = null;
 
-  if (hasActivePaidPixels && ((mobPerf !== null && mobPerf < 60) || weakAboveFoldCta)) {
+  if (
+    hasActivePaidPixels &&
+    ((effLcpSec !== null && effLcpSec >= 4.0) ||
+      (mobPerf !== null && mobPerf < 60) ||
+      weakAboveFoldCta ||
+      missingH1 ||
+      waTextOnly)
+  ) {
     adSpendLeakWarning = true;
     const reasons: string[] = [];
-    if (mobPerf !== null && mobPerf < 60) {
+    if (effLcpSec !== null && effLcpSec >= 4.0) {
+      reasons.push(`mobile takes ${effLcpSec.toFixed(1)}s to load`);
+    } else if (mobPerf !== null && mobPerf < 60) {
       reasons.push(`Mobile speed is ${mobPerf}/100 (< 60)`);
     }
+    if (missingH1) {
+      reasons.push("the homepage has 0 H1 headlines");
+    }
     if (weakAboveFoldCta) {
-      reasons.push("no clear above-the-fold CTA");
+      reasons.push("there is no clear above-the-fold CTA");
+    }
+    if (waTextOnly) {
+      reasons.push("WhatsApp is plain text instead of a tap-to-chat link");
     }
     adSpendLeakReason = `Active ad pixels (${adPixels.join(", ")}) detected while ${reasons.join(" and ")}. Paid clicks risk bouncing before converting.`;
   }

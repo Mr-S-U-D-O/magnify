@@ -75,6 +75,46 @@ export interface BrowserReconData {
   imageClues?: string[];
   jsonLdRawAddresses?: Array<Record<string, unknown>>;
   mainBodyExcerpt?: string;
+  teamSectionText?: string;
+  contactSectionText?: string;
+  jsonLdPersons?: Array<{ name: string; jobTitle: string | null }>;
+  perfTiming?: PlaywrightPerfTiming;
+}
+
+export interface PlaywrightPerfTiming {
+  ttfbMs: number | null;
+  domContentLoadedMs: number | null;
+  loadEventMs: number | null;
+  measuredLcpMs: number | null;
+  totalTransferKb: number | null;
+  imageTransferKb: number | null;
+  topHeavyAssets: Array<{ url: string; resourceType: string; sizeKb: number }>;
+}
+
+export interface EffectiveSpeedProfile {
+  source:
+    | "pagespeed_and_crux"
+    | "crux_field"
+    | "pagespeed_lab"
+    | "playwright_live"
+    | "unavailable";
+  sourceLabel: string;
+  effectiveScore: number | null;
+  mobileLcpSeconds: number | null;
+  mobileLcpDisplay: string;
+  lcpRating: "good" | "needs_improvement" | "poor" | "unknown";
+  desktopScore: number | null;
+  cls: number | null;
+  ttfbMs: number | null;
+  trend6Months: string | null;
+  bottlenecks: Array<{ title: string; asset: string | null; detail: string }>;
+}
+
+export interface SaLocalCitationItem {
+  platform: string;
+  status: "verified" | "linked" | "missing";
+  detail: string;
+  url: string | null;
 }
 
 // 2. Google PageSpeed Insights v5
@@ -252,11 +292,41 @@ export interface HealthScoreBreakdown {
   excludedSignals: ExcludedSignal[];
 }
 
+export interface DecisionMakerProfile {
+  fullName: string;
+  firstName: string;
+  roleTitle: string | null;
+  confidence: "high" | "medium" | "low";
+  source:
+    | "popia_officer"
+    | "jsonld_person"
+    | "site_team_about"
+    | "personal_email"
+    | "contact_attribution"
+    | "linkedin_serp";
+  evidenceQuote: string;
+  sourceUrl: string;
+  linkedinUrl: string | null;
+}
+
+export interface SaPhoneChannels {
+  whatsappClickableUrl: string | null;
+  whatsappTextNumber: string | null;
+  mobileNumbers: string[];
+  landlineNumbers: string[];
+  primaryOutreachPhone: string | null;
+  primaryOutreachChannel: "whatsapp_clickable" | "whatsapp_text" | "mobile" | "landline" | null;
+}
+
 export interface ContactDiscoveryData {
   contacts: DiscoveredContact[];
   phones: string[];
   whatsappUrl: string | null;
   pagesScanned: number;
+  decisionMaker?: DecisionMakerProfile | null;
+  emailGateway?: string | null;
+  phoneChannels?: SaPhoneChannels;
+  contactDiagnostics?: DiscoveryDiagnostic[];
 }
 
 export interface Stage1Modules {
@@ -547,6 +617,9 @@ export interface DecisionOpportunity {
   clientImpact: string;
   impactScore: number; // 1-10
   effortScore: number; // 1-10
+  commercialTier?: 1 | 2 | 3;
+  painConsequence?: string;
+  fixOutcome?: string;
   quadrant: DecisionQuadrant;
   roadmapPhase: RoadmapPhase;
   estimatedTime: string;
@@ -575,7 +648,10 @@ export type DiscoveryDiagnosticCode =
   | "AGENCY_FOOTER_GEO_CONFLICT"
   | "VAGUE_HOMEPAGE_OFFER"
   | "MISSING_GBP_PROFILE"
-  | "SUBURB_ESCALATED_TO_METRO";
+  | "SUBURB_ESCALATED_TO_METRO"
+  | "WHATSAPP_TEXT_ONLY"
+  | "PERSONAL_EMAIL_ON_BUSINESS_SITE"
+  | "NO_PUBLIC_EMAIL_FOUND";
 
 export interface DiscoveryDiagnostic {
   code: DiscoveryDiagnosticCode;

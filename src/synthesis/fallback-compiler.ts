@@ -253,7 +253,9 @@ function opportunityToClientFixCard(opp: DecisionOpportunity): ClientFixCard {
     effortScore: opp.effortScore,
     title: opp.title,
     whatWeFound: opp.evidence,
-    whyItMatters: opp.clientImpact,
+    whyItMatters: opp.painConsequence ?? opp.clientImpact,
+    whyItHurts: opp.painConsequence ?? opp.clientImpact,
+    whatFixingMeans: opp.fixOutcome,
     steps,
     ...(opp.copyPasteSnippet ? { copyPasteSnippet: opp.copyPasteSnippet } : {}),
   };
@@ -301,7 +303,10 @@ export function buildDeterministicDualNarrative(
     }
   }
 
-  const topThreeFixes = roadmapFixes.slice(0, 3);
+  const topThreeFixes = [
+    ...roadmapFixes.filter((f) => opps.find((o) => o.id === f.id)?.commercialTier === 1),
+    ...roadmapFixes.filter((f) => opps.find((o) => o.id === f.id)?.commercialTier !== 1),
+  ].slice(0, 3);
 
   const brandSnapshot =
     v3?.brandProfile?.taglineOrDescription ||

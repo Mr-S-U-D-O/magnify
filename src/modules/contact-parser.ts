@@ -1,3 +1,5 @@
+import type { SaPhoneChannels } from "../types/audit.js";
+
 /**
  * Edge-safe, zero-Node-fs HTML contact & phone extractor and email syntax/type classifier.
  */
@@ -305,6 +307,207 @@ export function extractPhonesFromHtml(html: string): ExtractedPhoneInfo {
   };
 }
 
+/**
+ * Decodes Cloudflare Email Protection hex strings (`data-cfemail="..."` or `#<hex>`).
+ */
+export function decodeCfEmail(hex: string): string | null {
+  const clean = hex.trim();
+  if (!/^[0-9a-fA-F]{6,}$/.test(clean) || clean.length % 2 !== 0) return null;
+  const key = Number.parseInt(clean.slice(0, 2), 16);
+  if (!Number.isFinite(key)) return null;
+  let out = "";
+  for (let i = 2; i < clean.length; i += 2) {
+    const byte = Number.parseInt(clean.slice(i, i + 2), 16);
+    if (!Number.isFinite(byte)) return null;
+    out += String.fromCharCode(byte ^ key);
+  }
+  const trimmed = out.trim().toLowerCase();
+  return EMAIL_SYNTAX_RE.test(trimmed) ? trimmed : null;
+}
+
+const AGENCY_CREDIT_HTML_RE =
+  /(?:designed|developed|powered|built|created|website|seo|hosted|maintained)\s+by\b[^<\n]{0,160}(?:<a[^>]*>[^<]*<\/a>)?[^<\n]{0,80}/gi;
+
+const CONSUMER_ISP_DOMAINS = new Set([
+  "gmail.com",
+  "mweb.co.za",
+  "telkomsa.net",
+  "vodamail.co.za",
+  "iafrica.com",
+  "outlook.com",
+  "hotmail.com",
+  "yahoo.com",
+  "icloud.com",
+]);
+
+const THIRD_PARTY_AGENCY_DOMAIN_RE =
+  /(?:web|design|digital|studio|media|agency|hosting|dev)/i;
+
+/**
+ * Classifies DNS MX records into a human-readable email gateway provider.
+ */
+export function detectEmailGateway(mxRecords: string[]): string | null {
+  if (!Array.isArray(mxRecords) || mxRecords.length === 0) return null;
+  const joined = mxRecords.join(" ").toLowerCase();
+  if (/mimecast/.test(joined)) return "Mimecast";
+  if (/protection\.outlook\.com|mail\.protection\.outlook|office365|outlook\.com/.test(joined)) {
+    return "Microsoft 365";
+  }
+  if (/google\.com|googlemail\.com|aspmx\.l\.google/.test(joined)) return "Google Workspace";
+  if (/pphosted\.com|proofpoint/.test(joined)) return "Proofpoint";
+  if (/barracudanetworks|barracuda/.test(joined)) return "Barracuda";
+  return "cPanel/Custom";
+}
+
+/**
+ * Normalizes a South African phone number to E.164 `+27XXXXXXXXX`.
+ * Returns null for non-SA, malformed, or `086` fax/sharecall numbers.
+ */
+export function normalizeSaPhoneE164(raw: string): string | null {
+  const digits = raw.replace(/\D/g, "");
+  let national9 = "";
+  if (digits.length === 10 && digits.startsWith("0")) {
+    national9 = digits.slice(1);
+  } else if (digits.length === 11 && digits.startsWith("27")) {
+    national9 = digits.slice(2);
+  } else {
+    return null;
+  }
+  if (national9.length !== 9) return null;
+  if (national9.startsWith("86")) return null;
+  const prefix2 = Number.parseInt(national9.slice(0, 2), 10);
+  const validSa =
+    (prefix2 >= 10 && prefix2 <= 18) ||
+    (prefix2 >= 21 && prefix2 <= 28) ||
+    (prefix2 >= 31 && prefix2 <= 39) ||
+    (prefix2 >= 40 && prefix2 <= 49) ||
+    (prefix2 >= 51 && prefix2 <= 58) ||
+    (prefix2 >= 60 && prefix2 <= 69) ||
+    (prefix2 >= 71 && prefix2 <= 79) ||
+    (prefix2 >= 81 && prefix2 <= 84);
+  if (!validSa) return null;
+  return `+27${national9}`;
+}
+
+function isSaMobileE164(e164: string): boolean {
+  const p = Number.parseInt(e164.slice(3, 5), 10);
+  return (p >= 60 && p <= 69) || (p >= 71 && p <= 79) || (p >= 81 && p <= 84);
+}
+
+/**
+ * Extracts and classifies South African phone & WhatsApp outreach channels
+ * from HTML and/or DOM address/contact text blocks.
+ */
+export function extractSaPhoneChannels(
+  pages: Array<{ html?: string; text?: string }>,
+): SaPhoneChannels {
+  let whatsappClickableUrl: string | null = null;
+  let whatsappTextNumber: string | null = null;
+  const mobileSet = new Set<string>();
+  const landlineSet = new Set<string>();
+
+  const recordE164 = (e164: string | null) => {
+    if (!e164) return;
+    if (isSaMobileE164(e164)) mobileSet.add(e164);
+    else landlineSet.add(e164);
+  };
+
+  for (const pg of pages) {
+    const html = pg.html ?? "";
+    if (html) {
+      const waRe =
+        /https?:\/\/(?:wa\.me\/(\d{9,15})[^\s"'<>]*|api\.whatsapp\.com\/send\?[^\s"'<>]*phone=(\d{9,15})[^\s"'<>]*)/gi;
+      let wm: RegExpExecArray | null;
+      while ((wm = waRe.exec(html)) !== null) {
+        const digits = wm[1] ?? wm[2];
+        const e164 = digits ? normalizeSaPhoneE164(digits) : null;
+        if (e164) {
+          if (!whatsappClickableUrl) whatsappClickableUrl = `https://wa.me/${e164.slice(1)}`;
+          recordE164(e164);
+        } else if (!whatsappClickableUrl) {
+          whatsappClickableUrl = wm[0];
+        }
+      }
+
+      const telRe = /<a\b([^>]*)href\s*=\s*["']\s*tel:([^"']+)["']([^>]*)>([\s\S]*?)<\/a>/gi;
+      let tm: RegExpExecArray | null;
+      while ((tm = telRe.exec(html)) !== null) {
+        const ctx = `${tm[1] ?? ""} ${tm[3] ?? ""} ${tm[4] ?? ""}`.toLowerCase();
+        if (/\bfax\b/.test(ctx)) continue;
+        const e164 = normalizeSaPhoneE164(decodeHtmlEntities(safeDecodeUri(tm[2] ?? "")));
+        recordE164(e164);
+      }
+
+      const jsonLdTelRe = /"telephone"\s*:\s*"([^"]{7,28})"/gi;
+      let jm: RegExpExecArray | null;
+      while ((jm = jsonLdTelRe.exec(html)) !== null) {
+        if (jm[1]) recordE164(normalizeSaPhoneE164(jm[1]));
+      }
+    }
+
+    const plainText = (
+      pg.text ??
+      html
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (plainText) {
+      const waTextRe = /(?:whats\s*app|wa\s*:)\s*[:\-–]?\s*(\+?[\d\s().-]{9,20})/gi;
+      let wtm: RegExpExecArray | null;
+      while ((wtm = waTextRe.exec(plainText)) !== null) {
+        const e164 = wtm[1] ? normalizeSaPhoneE164(wtm[1]) : null;
+        if (e164) {
+          if (!whatsappTextNumber) whatsappTextNumber = e164;
+          recordE164(e164);
+        }
+      }
+
+      const saPhoneRe = /(?:\+27|0)[\s.-]*(?:\d{2})[\s.-]*\d{3}[\s.-]*\d{4}\b/g;
+      let pm: RegExpExecArray | null;
+      while ((pm = saPhoneRe.exec(plainText)) !== null) {
+        const start = Math.max(0, pm.index - 25);
+        const before = plainText.slice(start, pm.index).toLowerCase();
+        if (/(?:\bfax\b|\bf\s*:)/.test(before)) continue;
+        recordE164(normalizeSaPhoneE164(pm[0]));
+      }
+    }
+  }
+
+  const mobileNumbers = Array.from(mobileSet);
+  const landlineNumbers = Array.from(landlineSet);
+
+  let primaryOutreachPhone: string | null = null;
+  let primaryOutreachChannel: SaPhoneChannels["primaryOutreachChannel"] = null;
+
+  if (whatsappClickableUrl) {
+    const waDigits = whatsappClickableUrl.match(/(\d{9,15})/)?.[1];
+    primaryOutreachPhone = waDigits ? normalizeSaPhoneE164(waDigits) ?? `+${waDigits}` : mobileNumbers[0] ?? null;
+    primaryOutreachChannel = "whatsapp_clickable";
+  } else if (whatsappTextNumber) {
+    primaryOutreachPhone = whatsappTextNumber;
+    primaryOutreachChannel = "whatsapp_text";
+  } else if (mobileNumbers[0]) {
+    primaryOutreachPhone = mobileNumbers[0];
+    primaryOutreachChannel = "mobile";
+  } else if (landlineNumbers[0]) {
+    primaryOutreachPhone = landlineNumbers[0];
+    primaryOutreachChannel = "landline";
+  }
+
+  return {
+    whatsappClickableUrl,
+    whatsappTextNumber,
+    mobileNumbers,
+    landlineNumbers,
+    primaryOutreachPhone,
+    primaryOutreachChannel,
+  };
+}
+
 const PRIORITY_RANK: Record<ContactEmailType, number> = {
   named_personal: 0,
   role_inbox: 1,
@@ -316,16 +519,30 @@ export function discoverContactsFromHtml(
   sourceUrl: string,
   registrableDomain: string,
 ): DiscoveredContact[] {
-  const jsonLdPeople = extractJsonLdContacts(html);
+  const sanitizedHtml = html.replace(AGENCY_CREDIT_HTML_RE, " ");
+  const jsonLdPeople = extractJsonLdContacts(sanitizedHtml);
   const linkNames = new Map<string, string>();
   const found = new Map<string, DiscoveredContact>();
   const candidates = new Set<string>();
+
+  // 0. Decode Cloudflare email protection (`data-cfemail` and `/cdn-cgi/l/email-protection#...`)
+  const cfDataRe = /data-cfemail\s*=\s*["']([0-9a-fA-F]{6,})["']/gi;
+  let cfm: RegExpExecArray | null;
+  while ((cfm = cfDataRe.exec(sanitizedHtml)) !== null) {
+    const decoded = cfm[1] ? decodeCfEmail(cfm[1]) : null;
+    if (decoded) candidates.add(decoded);
+  }
+  const cfHrefRe = /\/cdn-cgi\/l\/email-protection#([0-9a-fA-F]{6,})/gi;
+  while ((cfm = cfHrefRe.exec(sanitizedHtml)) !== null) {
+    const decoded = cfm[1] ? decodeCfEmail(cfm[1]) : null;
+    if (decoded) candidates.add(decoded);
+  }
 
   // 1. Extract mailto: links and nearby anchor/aria text
   const mailtoAnchorRe =
     /<a\b([^>]*)href\s*=\s*["']\s*mailto:([^"'>\s]+)[^"']*["']([^>]*)>([\s\S]*?)<\/a>/gi;
   let am: RegExpExecArray | null;
-  while ((am = mailtoAnchorRe.exec(html)) !== null) {
+  while ((am = mailtoAnchorRe.exec(sanitizedHtml)) !== null) {
     const rawAddr = am[2] ?? "";
     const email = decodeHtmlEntities(safeDecodeUri(rawAddr)).split("?")[0]?.trim().toLowerCase() ?? "";
     if (!email) continue;
@@ -341,19 +558,22 @@ export function discoverContactsFromHtml(
     }
   }
 
-  // Catch any standalone mailto: outside <a>...</a>
   const mailtoRe = /mailto:([^"'?\s>]+)/gi;
   let m: RegExpExecArray | null;
-  while ((m = mailtoRe.exec(html)) !== null) {
+  while ((m = mailtoRe.exec(sanitizedHtml)) !== null) {
     if (m[1]) {
       const email = decodeHtmlEntities(safeDecodeUri(m[1])).trim().toLowerCase();
       if (email) candidates.add(email);
     }
   }
 
-  // 2. Decode HTML entities & obfuscated emails in HTML and visible text
-  const decodedHtml = decodeHtmlEntities(html);
-  const textOnly = html
+  // 2. Decode HTML entities, inline JS string concat, & obfuscated emails
+  const jsConcatExpanded = sanitizedHtml.replace(
+    /["']([a-zA-Z0-9._%+-]{1,40})["']\s*\+\s*["']@["']\s*\+\s*["']([a-zA-Z0-9.-]{2,80})["']/g,
+    "$1@$2",
+  );
+  const decodedHtml = decodeHtmlEntities(jsConcatExpanded);
+  const textOnly = jsConcatExpanded
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
     .replace(/<[^>]+>/g, " ");
@@ -365,7 +585,6 @@ export function discoverContactsFromHtml(
     }
   }
 
-  // Also include JSON-LD emails
   for (const email of jsonLdPeople.keys()) {
     candidates.add(email);
   }
@@ -386,7 +605,9 @@ export function discoverContactsFromHtml(
 
     const isSameDomain =
       domain === registrableDomain || domain.endsWith(`.${registrableDomain}`);
-    if (!isSameDomain && !ldInfo) continue;
+    const isAllowedConsumer =
+      CONSUMER_ISP_DOMAINS.has(domain) && !THIRD_PARTY_AGENCY_DOMAIN_RE.test(domain);
+    if (!isSameDomain && !isAllowedConsumer && !ldInfo) continue;
 
     found.set(email, {
       email,
@@ -401,7 +622,12 @@ export function discoverContactsFromHtml(
     });
   }
 
-  return Array.from(found.values()).sort(
-    (a, b) => getEmailPriorityRank(a.email, a.emailType) - getEmailPriorityRank(b.email, b.emailType),
-  );
+  return Array.from(found.values()).sort((a, b) => {
+    const aSame =
+      a.email.endsWith(`@${registrableDomain}`) || a.email.endsWith(`.${registrableDomain}`);
+    const bSame =
+      b.email.endsWith(`@${registrableDomain}`) || b.email.endsWith(`.${registrableDomain}`);
+    if (aSame !== bSame) return aSame ? -1 : 1;
+    return getEmailPriorityRank(a.email, a.emailType) - getEmailPriorityRank(b.email, b.emailType);
+  });
 }

@@ -1,3 +1,4 @@
+import { resolveEffectiveSpeedProfile } from "../analysis/speed-waterfall.js";
 import { DEFAULT_PROMPTS, interpolatePrompt } from "../prompts/default-prompts.js";
 import { lintAndCleanClientCopy } from "../synthesis/client-copy-linter.js";
 import {
@@ -8,13 +9,54 @@ import { callGeminiJson, OutreachEmailPairSchema } from "../utils/gemini-client.
 
 export interface EmailWriterReportContext {
   stage1?: {
+    locationResolution?: {
+      suburb?: string | null;
+      metro?: string | null;
+      city?: string | null;
+    };
     modules?: {
       pagespeed?: {
-        data?: { mobile?: { vitals?: { lcpDisplay?: string | null } } | null } | null;
+        status?: string;
+        data?: {
+          mobile?: { scores?: { performance?: number | null }; vitals?: { lcpMs?: number | null; lcpDisplay?: string | null; cls?: number | null }; topCulprits?: Array<{ title: string; topAsset: string | null; overallSavingsMs: number | null; wastedBytes: number | null }> } | null;
+          desktop?: { scores?: { performance?: number | null } } | null;
+        } | null;
+      };
+      crux?: {
+        status?: string;
+        data?: { lcp: { p75: number | null; rating: string }; inp: { p75: number | null; rating: string }; cls: { p75: number | null; rating: string }; trend6Months: string } | null;
+      };
+      browserRecon?: {
+        status?: string;
+        data?: {
+          perfTiming?: {
+            ttfbMs: number | null;
+            domContentLoadedMs: number | null;
+            loadEventMs: number | null;
+            measuredLcpMs: number | null;
+            totalTransferKb: number | null;
+            imageTransferKb: number | null;
+            topHeavyAssets: Array<{ url: string; resourceType: string; sizeKb: number }>;
+          };
+        } | null;
       };
     };
   };
-  decisionEngine?: { primaryOutreachHook?: string | null };
+  stage2?: {
+    query?: { primaryQuery?: string | null; city?: string | null };
+  };
+  stage3?: {
+    matrix?: Array<{ domain: string; role: string; googleRank: number | null }>;
+  };
+  decisionEngine?: {
+    primaryOutreachHook?: string | null;
+    opportunities?: Array<{
+      id: string;
+      title: string;
+      commercialTier?: 1 | 2 | 3;
+      painConsequence?: string;
+    }>;
+  };
   stage4?: {
     dualNarrative?: {
       brief?: { topThreeFixes?: Array<{ title?: string }> };
@@ -37,6 +79,24 @@ function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
 
+const ROBOTIC_OUTREACH_BANNED_RE =
+  /\b(?:while reviewing public dns|executive brief|interactive dossier|full dossier|mdn observatory|open pagerank|wcag|core web vitals|i hope this email finds you well|i recently came across your website|just reaching out)\b/i;
+
+const DMARC_JARGON_RE = /\b(?:dmarc|spf|dkim|spoofing)\b/i;
+
+export function lintOutreachEmailCopy(
+  text: string,
+  hasTier1Leaks: boolean,
+): { ok: boolean; reason?: string } {
+  if (ROBOTIC_OUTREACH_BANNED_RE.test(text)) {
+    return { ok: false, reason: "Robotic opener or internal jargon detected" };
+  }
+  if (hasTier1Leaks && DMARC_JARGON_RE.test(text)) {
+    return { ok: false, reason: "DMARC/DNS jargon blocked when Tier-1 leaks exist" };
+  }
+  return { ok: true };
+}
+
 export function buildDeterministicEmail1(input: {
   domain: string;
   companyName: string;
@@ -44,26 +104,40 @@ export function buildDeterministicEmail1(input: {
   topFinding: string;
   lcpText: string | null;
   senderName: string;
+  targetQuery?: string | null;
+  topRivalDomain?: string | null;
+  suburbOrCity?: string | null;
 }): GeneratedOutreachEmail {
   const greeting = input.firstName ? `Hi ${input.firstName},` : `Hi ${input.companyName} team,`;
-  const metricLine = input.lcpText
-    ? `I ran a quick technical check on ${input.domain} and noticed ${input.topFinding.toLowerCase()} (mobile load is around ${input.lcpText}).`
-    : `I ran a quick technical check on ${input.domain} and spotted a clear quick win around ${input.topFinding.toLowerCase()}.`;
+  const cleanFinding = input.topFinding.trim().replace(/\.+$/, "");
+  const queryClause = input.targetQuery
+    ? `When local customers search "${input.targetQuery}" on Google, `
+    : `Looking at ${input.domain} from a local buyer's perspective, `;
+  const rivalClause = input.topRivalDomain
+    ? `${input.topRivalDomain} is showing up ahead while `
+    : "";
+  const speedClause = input.lcpText ? ` (and mobile takes ${input.lcpText} to load)` : "";
+
+  const metricLine = `${queryClause}${rivalClause}${cleanFinding.charAt(0).toLowerCase() + cleanFinding.slice(1)}${speedClause}.`;
 
   const rawBody = [
     greeting,
     "",
     metricLine,
     "",
-    "I put together a 2-page Executive Brief PDF showing what is happening and the top 3 fixes (attached).",
+    "I put together a short 2-page PDF showing the exact gaps and what fixing them changes, and attached it here.",
     "",
-    "Would you like me to reply with the full interactive dossier?",
+    "Want me to reply with the full breakdown and the step-by-step fixes?",
     "",
     `Best,\n${input.senderName}`,
   ].join("\n");
 
+  const subject = input.suburbOrCity
+    ? `Quick note on ${input.domain} in ${input.suburbOrCity.split(",")[0]?.trim()}`
+    : `Quick note on ${input.domain}`;
+
   return {
-    subject: `Quick 2-page audit for ${input.domain}`,
+    subject,
     bodyText: lintAndCleanClientCopy(rawBody.replace(/\n/g, " \n "), { allowTrailingPeriod: true })
       .cleaned.replace(/ \n /g, "\n")
       .replace(/\n /g, "\n")
@@ -135,12 +209,37 @@ export async function generateOutreachEmailPair(input: {
   fetchFn?: typeof fetch;
 }): Promise<GeneratedOutreachEmail> {
   const dualBrief = input.report?.stage4?.dualNarrative?.brief;
+  const opps = input.report?.decisionEngine?.opportunities ?? [];
+  const tier1Opp = opps.find((o) => o.commercialTier === 1) ?? opps[0];
+  const hasTier1Leaks = opps.some((o) => o.commercialTier === 1);
   const topFix = dualBrief?.topThreeFixes?.[0];
   const topFinding =
-    topFix?.title ??
+    tier1Opp?.painConsequence ??
+    tier1Opp?.title ??
     input.report?.decisionEngine?.primaryOutreachHook ??
-    "mobile page speed and email authentication";
-  const lcp = input.report?.stage1?.modules?.pagespeed?.data?.mobile?.vitals?.lcpDisplay ?? null;
+    topFix?.title ??
+    "local search visibility and mobile conversion gaps";
+  const mods = input.report?.stage1?.modules;
+  const effectiveSpeed =
+    mods?.crux && mods?.pagespeed && mods?.browserRecon
+      ? resolveEffectiveSpeedProfile({
+          crux: mods.crux as NonNullable<Parameters<typeof resolveEffectiveSpeedProfile>[0]>["crux"],
+          pagespeed: mods.pagespeed as NonNullable<Parameters<typeof resolveEffectiveSpeedProfile>[0]>["pagespeed"],
+          browserRecon: mods.browserRecon as NonNullable<Parameters<typeof resolveEffectiveSpeedProfile>[0]>["browserRecon"],
+        })
+      : null;
+  const lcp =
+    effectiveSpeed && effectiveSpeed.mobileLcpDisplay !== "N/A"
+      ? effectiveSpeed.mobileLcpDisplay
+      : mods?.pagespeed?.data?.mobile?.vitals?.lcpDisplay ?? null;
+  const targetQuery = input.report?.stage2?.query?.primaryQuery ?? null;
+  const topRivalDomain =
+    input.report?.stage3?.matrix?.find((r) => r.role === "competitor")?.domain ?? null;
+  const suburbOrCity =
+    input.report?.stage1?.locationResolution?.suburb ??
+    input.report?.stage1?.locationResolution?.metro ??
+    input.report?.stage2?.query?.city ??
+    null;
 
   const fallback =
     input.mode === "email1_brief"
@@ -151,6 +250,9 @@ export async function generateOutreachEmailPair(input: {
           topFinding,
           lcpText: lcp,
           senderName: input.senderName,
+          targetQuery,
+          topRivalDomain,
+          suburbOrCity,
         })
       : buildDeterministicFollowUp({
           domain: input.domain,
@@ -242,13 +344,15 @@ export async function generateOutreachEmailPair(input: {
     containsHallucinatedMetric(cleanSubj) ||
     containsHallucinatedMetric(cleanBody) ||
     containsInternalJargon(cleanSubj) ||
-    containsInternalJargon(cleanBody)
+    containsInternalJargon(cleanBody) ||
+    !lintOutreachEmailCopy(cleanSubj, hasTier1Leaks).ok ||
+    !lintOutreachEmailCopy(cleanBody, hasTier1Leaks).ok
   ) {
     return fallback;
   }
 
   if (input.mode === "email1_brief") {
-    if (countWords(cleanBody) > 110) return fallback;
+    if (countWords(cleanBody) > 115) return fallback;
     if (URL_RE.test(cleanBody)) return fallback;
     if (CALL_PITCH_RE.test(cleanBody)) return fallback;
   } else {

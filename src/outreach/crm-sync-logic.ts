@@ -1,4 +1,5 @@
 import { computeAuditDeltaFromSummary } from "../analysis/audit-delta.js";
+import { resolveEffectiveSpeedProfile } from "../analysis/speed-waterfall.js";
 import type { AuditRecord, LeadRecord, StoragePorts } from "../core/ports/repositories.js";
 import { transitionLeadState } from "../core/lifecycle/lead-state-machine.js";
 import type { BusinessScope, CompetitorSelectionResult, TargetQueryInfo } from "../serp/types.js";
@@ -269,9 +270,16 @@ export function buildFullAuditEvidenceSummary(
       : [],
     accessibilityViolations: ux?.accessibility?.totalViolations ?? 0,
     speedNarrative: dualDossier?.speedNarrative ?? null,
-    mobilePerformance: psiMob?.scores?.performance ?? null,
+    mobilePerformance:
+      psiMob?.scores?.performance ??
+      resolveEffectiveSpeedProfile(report.stage1.modules).effectiveScore,
     desktopPerformance: psiDesk?.scores?.performance ?? null,
-    mobileLcpDisplay: psiMob?.vitals?.lcpDisplay ?? null,
+    mobileLcpDisplay: (() => {
+      const eff = resolveEffectiveSpeedProfile(report.stage1.modules);
+      return eff.mobileLcpDisplay !== "N/A"
+        ? eff.mobileLcpDisplay
+        : psiMob?.vitals?.lcpDisplay ?? null;
+    })(),
     cruxTrend: crux?.trend6Months ?? null,
     topCulprits: (psiMob?.topCulprits ?? []).slice(0, 5).map((c) => ({
       title: c.title,
@@ -349,6 +357,8 @@ export function buildFullAuditEvidenceSummary(
     relatedSearches: (brandRep?.relatedSearches ?? []).slice(0, 8),
     discoveryDiagnostics: report.stage1?.discoveryDiagnostics ?? [],
     locationResolution: report.stage1?.locationResolution ?? null,
+    decisionMaker: report.stage1?.modules?.contactDiscovery?.data?.decisionMaker ?? null,
+    phoneChannels: report.stage1?.modules?.contactDiscovery?.data?.phoneChannels ?? null,
     roadmapIntro: dualDossier?.roadmapIntro ?? null,
     roadmapFixes: (dualDossier?.roadmapFixes ?? []).slice(0, 9).map((f) => ({
       priority: f.priority ?? "HIGH",
@@ -476,21 +486,24 @@ export async function syncCompletedAuditToPorts(
     }
   }
   const discovered = report.stage1.modules.contactDiscovery?.data?.contacts ?? [];
+  const dm = report.stage1.modules.contactDiscovery?.data?.decisionMaker ?? null;
 
   for (const dc of discovered.slice(0, 5)) {
     const emailLower = dc.email.trim().toLowerCase();
     if (!emailLower || existingEmails.has(emailLower)) continue;
+    const isPrim = existingEmails.size === 0 && dc.isPrimary;
     await ports.leads.addContact({
       leadId: lead.id,
-      fullName: dc.fullName,
-      firstName: dc.firstName,
-      roleTitle: dc.roleTitle,
+      fullName: dc.fullName ?? (isPrim && dm ? dm.fullName : null),
+      firstName: dc.firstName ?? (isPrim && dm ? dm.firstName : null),
+      roleTitle: dc.roleTitle ?? (isPrim && dm ? dm.roleTitle : null),
+      linkedinUrl: isPrim && dm ? dm.linkedinUrl : null,
       email: emailLower,
       emailType: dc.emailType,
       verificationStatus: dc.verificationStatus,
       verificationProvider: dc.verificationProvider,
       sourceUrl: dc.sourceUrl,
-      isPrimary: existingEmails.size === 0 && dc.isPrimary,
+      isPrimary: isPrim,
     });
     existingEmails.add(emailLower);
   }

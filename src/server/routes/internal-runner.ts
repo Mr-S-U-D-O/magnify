@@ -423,6 +423,7 @@ export function createInternalRunnerRoutes(options: {
         fullName?: string | null;
         firstName?: string | null;
         roleTitle?: string | null;
+        linkedinUrl?: string | null;
         emailType: ContactEmailType;
         verificationStatus: ContactVerificationStatus;
         verificationProvider?: string | null;
@@ -601,6 +602,7 @@ export function createInternalRunnerRoutes(options: {
           fullName: cItem.fullName,
           firstName: cItem.firstName,
           roleTitle: cItem.roleTitle,
+          linkedinUrl: cItem.linkedinUrl ?? null,
           emailType: cItem.emailType,
           verificationStatus: cItem.verificationStatus,
           verificationProvider: cItem.verificationProvider,

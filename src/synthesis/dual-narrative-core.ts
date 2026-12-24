@@ -5,6 +5,7 @@ import { applyDualTextGuardAndAntiHallucination } from "./text-guard.js";
 import {
   ClientDualNarrativeSchema,
   type ClientDualNarrative,
+  type ClientFixCard,
   type VerifiedEvidenceBundle,
 } from "./types.js";
 
@@ -61,17 +62,30 @@ export async function compileDualReportCore(
     };
   }
 
-  const normalizeCard = (c: (typeof res.data.brief.topThreeFixes)[number]) => ({
+  const normalizeCard = (c: (typeof res.data.brief.topThreeFixes)[number]): ClientFixCard => ({
     ...c,
+    whyItHurts: c.whyItHurts ?? undefined,
+    whatFixingMeans: c.whatFixingMeans ?? undefined,
     copyPasteSnippet: c.copyPasteSnippet ?? undefined,
   });
+
+  const hasTier1 = Boolean(
+    bundle.v3?.decisionEngine?.opportunities.some((o) => o.commercialTier === 1),
+  );
+  const dmarcInHeadline = /\b(?:dmarc|spf|dns)\b/i.test(res.data.brief.coverHeadline);
+  const dmarcInFix1 = /\b(?:dmarc|spf|dns)\b/i.test(res.data.brief.topThreeFixes[0]?.title ?? "");
 
   const candidate: ClientDualNarrative = {
     source: "gemini",
     modelUsed: res.model,
     brief: {
       ...res.data.brief,
-      topThreeFixes: res.data.brief.topThreeFixes.map(normalizeCard),
+      coverHeadline:
+        hasTier1 && dmarcInHeadline ? fallback.brief.coverHeadline : res.data.brief.coverHeadline,
+      topThreeFixes:
+        hasTier1 && dmarcInFix1
+          ? fallback.brief.topThreeFixes
+          : res.data.brief.topThreeFixes.map(normalizeCard),
     },
     dossier: {
       ...res.data.dossier,

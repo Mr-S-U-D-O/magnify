@@ -17,6 +17,8 @@ export interface MicrositeFixItem {
   effort: string;
   whatWeFound: string;
   whyItMatters: string;
+  whyItHurts?: string;
+  whatFixingMeans?: string;
   steps?: string[];
   priority?: string;
   roadmapPhase?: string;
@@ -759,7 +761,8 @@ function sanitizeQualifyUrl(rawUrl: string | null | undefined, fallbackUrl: stri
         </div>
         <h3>${escHtml(f.title)}</h3>
         <p class="muted">${escHtml(f.whatWeFound)}</p>
-        <p class="impact">${escHtml(f.whyItMatters)}</p>
+        <p class="impact">${escHtml(f.whyItHurts || f.whyItMatters)}</p>
+        ${f.whatFixingMeans ? `<p class="impact" style="color:#15803d;font-weight:500;">What fixing it unlocks: ${escHtml(f.whatFixingMeans)}</p>` : ""}
         ${f.steps && f.steps[0] ? `<p class="muted" style="margin-top:8px;font-size:13px"><strong>Next step:</strong> ${escHtml(f.steps[0])}</p>` : ""}
       </div>`,
     )

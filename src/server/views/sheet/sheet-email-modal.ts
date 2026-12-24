@@ -79,6 +79,10 @@ export const DASHBOARD_SHEET_MODAL_JS = `
       const briefBtn = $('btn-em-brief-pdf');
       briefBtn.href = row.briefPdfUrl || '#';
       briefBtn.hidden = activeEmailMode !== 'email1_brief';
+      const copyWaBtn = $('btn-em-copy-wa');
+      if (copyWaBtn) {
+        copyWaBtn.hidden = !row.whatsappOutreachMessage;
+      }
       $('dlg-em-instructions').value = '';
 
       function syncModalFields() {
@@ -154,6 +158,19 @@ export const DASHBOARD_SHEET_MODAL_JS = `
         showToast('Could not copy message');
       }
     });
+    const copyWaBtn = $('btn-em-copy-wa');
+    if (copyWaBtn) {
+      copyWaBtn.addEventListener('click', async () => {
+        const curRow = sheetRowsCache.find((x) => x.lead.id === activeEmailLeadId);
+        if (!curRow || !curRow.whatsappOutreachMessage) return;
+        try {
+          await navigator.clipboard.writeText(curRow.whatsappOutreachMessage);
+          showToast('WhatsApp intro copied');
+        } catch {
+          showToast('Could not copy WhatsApp intro');
+        }
+      });
+    }
     $('btn-em-regen').addEventListener('click', async () => {
       if (!activeEmailLeadId) return;
       const instructions = ($('dlg-em-instructions').value || '').trim();

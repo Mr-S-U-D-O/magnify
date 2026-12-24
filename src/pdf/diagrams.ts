@@ -336,8 +336,8 @@ export function renderComparisonBarsSvg(
   const numericVals = items.map((r) => r.value ?? 0);
   const maxVal = Math.max(1, ...numericVals);
 
-  const labelCol = 128;
-  const barMaxW = 160;
+  const labelCol = 112;
+  const barMaxW = 118;
 
   const renderedRows = items
     .map((row, idx) => {
@@ -352,10 +352,10 @@ export function renderComparisonBarsSvg(
           : "N/A";
 
       return `<g>
-        <text x="6" y="${y + 12}" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="${isHighlight ? "600" : "500"}" fill="${isHighlight ? "#0B1F3A" : "#475569"}">${esc(row.label.slice(0, 21))}</text>
+        <text x="6" y="${y + 12}" font-family="system-ui,-apple-system,sans-serif" font-size="9" font-weight="${isHighlight ? "600" : "500"}" fill="${isHighlight ? "#0B1F3A" : "#475569"}">${esc(row.label.slice(0, 18))}</text>
         <rect x="${labelCol}" y="${y + 2}" width="${barMaxW}" height="12" rx="3" fill="#F1F5F9" />
         ${w > 0 ? `<rect x="${labelCol}" y="${y + 2}" width="${w}" height="12" rx="3" fill="${fill}" />` : ""}
-        <text x="${labelCol + barMaxW + 8}" y="${y + 12}" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="#0B1F3A">${esc(valText)}</text>
+        <text x="${labelCol + barMaxW + 8}" y="${y + 12}" font-family="system-ui,-apple-system,sans-serif" font-size="8.2" font-weight="600" fill="#0B1F3A">${esc(valText)}</text>
       </g>`;
     })
     .join("");
@@ -375,18 +375,23 @@ export function renderSiteGapDiagramSvg(
 ): string {
   const accent = safeColor(accentColor);
   const pages = missingPages.slice(0, 5);
-  const height = Math.max(130, 22 + pages.length * 26);
+  const rowPitch = 33;
+  const height = Math.max(145, 22 + pages.length * rowPitch);
   const leftY = Math.round(height / 2) - 22;
+
+  const trunc = (s: string, max: number) =>
+    s.length > max ? `${s.slice(0, max - 1)}…` : s;
 
   const nodes = pages
     .map((p, i) => {
-      const ny = 10 + i * 26;
-      const midY = ny + 10;
+      const ny = 10 + i * rowPitch;
+      const midY = ny + 14.5;
       return `<g>
         <path d="M 136 ${leftY + 22} C 168 ${leftY + 22}, 168 ${midY}, 198 ${midY}" fill="none" stroke="${accent}" stroke-width="1.4" stroke-dasharray="4 3" />
         <polygon points="198,${midY} 192,${midY - 3} 192,${midY + 3}" fill="${accent}" />
-        <rect x="200" y="${ny}" width="172" height="21" rx="4" fill="#FEF3C7" stroke="#D97706" stroke-width="1" />
-        <text x="208" y="${ny + 13.5}" font-family="system-ui,-apple-system,sans-serif" font-size="8.5" font-weight="600" fill="#0B1F3A">${esc(p.label.slice(0, 24))} <tspan font-weight="500" fill="#475569">${esc(p.path.slice(0, 16))}</tspan></text>
+        <rect x="200" y="${ny}" width="172" height="28" rx="4" fill="#FEF3C7" stroke="#D97706" stroke-width="1" />
+        <text x="208" y="${ny + 11}" font-family="system-ui,-apple-system,sans-serif" font-size="8.2" font-weight="600" fill="#0B1F3A">${esc(trunc(p.label, 28))}</text>
+        <text x="208" y="${ny + 22}" font-family="monospace" font-size="7.2" font-weight="500" fill="#475569">${esc(trunc(p.path, 32))}</text>
       </g>`;
     })
     .join("");

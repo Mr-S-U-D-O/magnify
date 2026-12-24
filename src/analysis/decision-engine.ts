@@ -1,5 +1,6 @@
 import { hasEntitySchema } from "../constants/schema-types.js";
 import { buildLlmsTxt } from "../lead-magnet/fix-pack.js";
+import { resolveEffectiveSpeedProfile } from "./speed-waterfall.js";
 import type { PageGapDiffResult } from "./page-gap-diff.js";
 import type {
   BrandReputationData,
@@ -43,15 +44,10 @@ export function assignRoadmapPhase(quadrant: DecisionQuadrant, impactScore: numb
 }
 
 export function detectStrategicArchetype(input: DecisionEngineInput): StrategicArchetype {
-  const psiMob =
-    input.modules.pagespeed.status === "ok"
-      ? input.modules.pagespeed.data?.mobile?.scores.performance ?? null
-      : null;
-  const mobLcpMs =
-    input.modules.pagespeed.status === "ok"
-      ? input.modules.pagespeed.data?.mobile?.vitals.lcpMs ?? null
-      : null;
-  const mobLcpSec = mobLcpMs !== null ? mobLcpMs / 1000 : null;
+  const effectiveSpeed = resolveEffectiveSpeedProfile(input.modules);
+  const psiMob = effectiveSpeed.effectiveScore;
+  const mobLcpSec = effectiveSpeed.mobileLcpSeconds;
+  const br = input.modules.browserRecon.status === "ok" ? input.modules.browserRecon.data : null;
   const cro =
     input.modules.uxCroBrand?.status === "ok"
       ? input.modules.uxCroBrand.data?.croAudit ?? null
@@ -68,70 +64,88 @@ export function detectStrategicArchetype(input: DecisionEngineInput): StrategicA
     input.modules.waybackHistory?.status === "ok"
       ? input.modules.waybackHistory.data
       : null;
+  const crawl =
+    input.modules.multiPageCrawl?.status === "ok"
+      ? input.modules.multiPageCrawl.data
+      : null;
 
   const weakCta = cro ? !cro.hasAboveFoldCtaMobile || !cro.hasAboveFoldCtaDesktop : false;
   const hasPaidPixels = (ads?.adPixels.length ?? 0) > 0;
+  const slowMobile = (psiMob !== null && psiMob < 60) || (mobLcpSec !== null && mobLcpSec >= 4.0);
 
-  if (hasPaidPixels && ((psiMob !== null && psiMob < 60) || weakCta || ads?.adSpendLeakWarning)) {
+  if (hasPaidPixels && (ads?.adSpendLeakWarning || slowMobile || weakCta || (br?.h1Count ?? 1) === 0)) {
     return {
       id: "paying_for_clicks_leaky_site",
       label: "Paying for Clicks on a Leaky Site",
       summary:
-        "Active ad tracking pixels show you are investing in traffic, but slow mobile load times or missing above-the-fold CTAs are leaking potential leads before they convert.",
+        "Active ad tracking pixels show you are investing in traffic, but slow mobile load times or missing above-the-fold conversion paths are leaking potential leads before they enquire.",
       primaryBottleneck: "Landing page speed & above-the-fold conversion friction",
     };
   }
 
-  const speedScore = input.v3HealthScore.pillarScores.speedAndMobile.score ?? 0;
+  const speedScore = input.v3HealthScore.pillarScores.speedAndMobile.score ?? psiMob ?? 0;
   const uxScore = input.v3HealthScore.pillarScores.uxAndConversion.score ?? 0;
   const unranked = input.prospectGoogleRank === null || (input.prospectGoogleRank ?? 99) > 10;
   const gapsCount = input.pageGapDiff?.gaps.length ?? 0;
+  const hasCriticalDiscoveryGap = (input.discoveryDiagnostics ?? []).some(
+    (d) => d.severity === "critical" || d.code === "MISSING_GBP_PROFILE" || d.code === "WHATSAPP_TEXT_ONLY",
+  );
   const genuinelyFastMobile =
     (psiMob !== null ? psiMob >= 65 : speedScore >= 65) &&
-    (mobLcpSec === null || mobLcpSec <= 4.0);
+    (mobLcpSec === null || mobLcpSec < 4.0);
 
   if (genuinelyFastMobile && uxScore >= 65 && unranked && (gapsCount > 0 || (input.competitorCount ?? 0) > 0)) {
     return {
       id: "invisible_on_search_solid_site",
       label: "Invisible on Search Despite a Solid Site",
       summary:
-        "Your website experience is solid once visitors arrive, but weak Google rankings and missing commercial service/product pages mean buyers are finding your competitors first.",
+        "Your website experience is solid once visitors arrive, but weak Google rankings and missing commercial service pages mean local buyers are finding your competitors first.",
       primaryBottleneck: "Search visibility & missing high-intent commercial pages",
     };
   }
 
   const stagnantWayback = wayback ? wayback.capturesLast12Months <= 1 : false;
-  if ((psiMob !== null && psiMob < 60) || (mobLcpSec !== null && mobLcpSec > 5.0)) {
+  if (slowMobile || (unranked && gapsCount >= 3)) {
     return {
       id: "outpaced_by_faster_rivals",
       label: "Outpaced by Faster, More Active Rivals",
       summary:
-        "Slow mobile performance or limited recent site updates are allowing faster, more active competitors to capture top Google positions and buyer attention.",
-      primaryBottleneck: "Mobile speed & ongoing site/content freshness",
+        "Slow mobile load times or missing service pages are allowing faster, more active local competitors to capture top Google positions and buyer enquiries.",
+      primaryBottleneck: "Mobile speed & missing high-intent service pages",
     };
   }
+
+  const hasBrokenOnPageSeo = Boolean(
+    br && br.h1Count === 0 && crawl && crawl.summary.thinContentPages.length >= 2,
+  );
+  const hasTier1Leak =
+    slowMobile ||
+    weakCta ||
+    hasCriticalDiscoveryGap ||
+    hasBrokenOnPageSeo ||
+    (unranked && gapsCount > 0);
 
   const dmarcMissing = dns?.dmarcStatus === "missing";
   const poorMdn = mdn && (mdn.grade.startsWith("D") || mdn.grade === "F");
   const noTrust = cro ? !cro.hasTrustSignals : false;
 
-  if (dmarcMissing && (poorMdn || noTrust)) {
+  if (!hasTier1Leak && dmarcMissing && (poorMdn || noTrust)) {
     return {
       id: "trust_and_deliverability_risk",
       label: "Trust & Email Deliverability Risk",
       summary:
-        "Missing DMARC email protection and weak on-page trust signals put your quotes/invoices at risk of landing in spam and reduce buyer confidence.",
-      primaryBottleneck: "Email authentication (DMARC) & browser/brand trust signals",
+        "Your core speed and search basics are healthy, but missing email authentication and weak on-page trust signals put outgoing quotes at risk of landing in spam.",
+      primaryBottleneck: "Email authentication & brand trust signals",
     };
   }
 
-  if ((psiMob !== null && psiMob < 65) || (stagnantWayback && unranked)) {
+  if (hasTier1Leak || (psiMob !== null && psiMob < 65) || (stagnantWayback && unranked)) {
     return {
       id: "outpaced_by_faster_rivals",
       label: "Outpaced by Faster, More Active Rivals",
       summary:
-        "Slow mobile performance or limited recent site updates are allowing faster, more active competitors to capture top Google positions and buyer attention.",
-      primaryBottleneck: "Mobile speed & ongoing site/content freshness",
+        "Slow mobile performance or limited service-page coverage are allowing faster local competitors to capture top Google positions and buyer enquiries.",
+      primaryBottleneck: "Mobile speed & local search visibility",
     };
   }
 
@@ -164,10 +178,13 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
     if (diag.severity !== "critical" && diag.severity !== "high") continue;
     rawOpps.push({
       id: `opp-diag-${diag.code.toLowerCase()}`,
-      pillar: "searchAndMultiPageSeo",
+      pillar: diag.code === "WHATSAPP_TEXT_ONLY" ? "uxAndConversion" : "searchAndMultiPageSeo",
       title: diag.clientTitle,
       evidence: diag.verifiedEvidence,
       clientImpact: diag.businessImpact,
+      painConsequence: diag.businessImpact,
+      fixOutcome: diag.recommendedFix,
+      commercialTier: 1,
       impactScore: diag.severity === "critical" ? 9 : 8,
       effortScore: 2,
       estimatedTime: "30 mins",
@@ -182,6 +199,11 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
       title: "Plug Paid Ad Spend Leak Above the Fold",
       evidence: ads.adSpendLeakReason,
       clientImpact: "Stops paid clicks from bouncing before seeing your main offer or call-to-action.",
+      painConsequence:
+        "Buyers clicking your paid ads on mobile hit a slow or unclear landing page and bounce to a competitor before requesting a quote.",
+      fixOutcome:
+        "Turning existing paid clicks into a fast load and clear quote button captures more leads without raising your ad budget.",
+      commercialTier: 1,
       impactScore: 10,
       effortScore: 3,
       estimatedTime: "2–4 hours",
@@ -193,31 +215,45 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
       title: "Add Clear Above-the-Fold Primary CTA Button",
       evidence: `Desktop CTA: ${ux.croAudit.hasAboveFoldCtaDesktop ? "Found" : "Missing"}, Mobile CTA: ${ux.croAudit.hasAboveFoldCtaMobile ? "Found" : "Missing"}.`,
       clientImpact: "Gives first-time visitors an immediate next step (Get Quote / Shop / Book) without scrolling.",
+      painConsequence:
+        "Mobile visitors who cannot immediately see how to request a quote within 3 seconds leave for the next local business on Google.",
+      fixOutcome:
+        "A clear above-the-fold Get Quote / WhatsApp button turns more first-time visitors into direct enquiries.",
+      commercialTier: 1,
       impactScore: 9,
       effortScore: 2,
       estimatedTime: "1–2 hours",
     });
   }
 
-  // 2. Mobile Speed / LCP
-  const mobPerf = psi?.mobile?.scores.performance ?? null;
-  const topCulprit = psi?.mobile?.topCulprits[0];
-  if (mobPerf !== null && mobPerf < 75) {
+  // 2. Mobile Speed / LCP (3-tier waterfall: CrUX -> PageSpeed Lab -> Playwright Live)
+  const effectiveSpeed = resolveEffectiveSpeedProfile(input.modules);
+  const mobPerf = effectiveSpeed.effectiveScore;
+  const effLcpSec = effectiveSpeed.mobileLcpSeconds;
+  const topBottleneck = effectiveSpeed.bottlenecks[0];
+  if (
+    effectiveSpeed.source !== "unavailable" &&
+    ((effLcpSec !== null && effLcpSec >= 3.5) || (mobPerf !== null && mobPerf < 60))
+  ) {
     rawOpps.push({
       id: "opp-mobile-speed",
       pillar: "speedAndMobile",
-      title: `Accelerate Mobile Page Load (Currently ${mobPerf}/100)`,
-      evidence: topCulprit
-        ? `Mobile LCP: ${psi?.mobile?.vitals.lcpDisplay ?? "N/A"}. Top bottleneck: ${topCulprit.title}${topCulprit.topAsset ? ` (${topCulprit.topAsset})` : ""}.`
-        : `Mobile Performance Score is ${mobPerf}/100 (LCP: ${psi?.mobile?.vitals.lcpDisplay ?? "N/A"}).`,
-      clientImpact: "Faster mobile loads cut ad/search bounce rates and improve Google rankings.",
-      impactScore: mobPerf < 50 ? 9 : 8,
-      effortScore: 6,
+      title: `Speed Up Mobile Load Time (Currently ${effectiveSpeed.mobileLcpDisplay})`,
+      evidence: topBottleneck
+        ? `${effectiveSpeed.sourceLabel}: ${effectiveSpeed.mobileLcpDisplay} mobile load. Bottleneck: ${topBottleneck.title}${topBottleneck.asset ? ` (${topBottleneck.asset})` : ""}.`
+        : `${effectiveSpeed.sourceLabel}: ${effectiveSpeed.mobileLcpDisplay} mobile load vs. Google's 2.5s target.`,
+      clientImpact: "Faster mobile loads cut ad and search bounce rates and improve local rankings.",
+      painConsequence: `Real mobile visitors wait ${effectiveSpeed.mobileLcpDisplay} to see your main content — impatient buyers hit Back and call a faster local rival.`,
+      fixOutcome:
+        "Compressing heavy hero media and trimming render-blocking scripts brings mobile loads closer to Google's 2.5s benchmark and keeps buyers on the page.",
+      commercialTier: 1,
+      impactScore: effLcpSec !== null && effLcpSec >= 5.0 ? 9 : 8,
+      effortScore: 5,
       estimatedTime: "1–2 days",
     });
   }
 
-  // 3. DMARC Email Deliverability (missing or monitoring-only p=none)
+  // 3. DMARC Email Deliverability (Tier 3 IT Hygiene — capped at Impact 5 when Tier-1 leaks exist)
   if (dns && (dns.dmarcStatus === "missing" || dns.dmarcStatus === "monitoring_only")) {
     const isMonitoring = dns.dmarcStatus === "monitoring_only";
     const defaultValue = isMonitoring
@@ -227,13 +263,18 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
       id: "opp-dmarc",
       pillar: "securityEmailAiReadiness",
       title: isMonitoring
-        ? "Upgrade DMARC Policy from Monitoring (p=none) to Quarantine"
-        : "Add DMARC Email Protection to Stop Spoofing & Spam Placement",
+        ? "Upgrade Email Protection (DMARC) to Quarantine"
+        : "Add Email Domain Protection (DMARC) for Quote Deliverability",
       evidence: isMonitoring
-        ? `DMARC on ${input.target.registrableDomain} is monitoring-only (p=none); spoofing is not yet blocked (Email host: ${dns.emailHost}).`
-        : `DMARC record is missing on ${input.target.registrableDomain} (Email host: ${dns.emailHost}).`,
-      clientImpact: "Protects your client quotes, invoices, and replies from landing in spam folders.",
-      impactScore: isMonitoring ? 7 : 8,
+        ? `DMARC on ${input.target.registrableDomain} is monitoring-only (p=none) on ${dns.emailHost}.`
+        : `DMARC TXT record is missing on ${input.target.registrableDomain} (Email host: ${dns.emailHost}).`,
+      clientImpact: "Helps keep client quotes, invoices, and email replies out of spam folders.",
+      painConsequence:
+        "Without a DMARC DNS record, Gmail and Outlook may treat outgoing quotes or spoofed emails with lower trust.",
+      fixOutcome:
+        "Adding one DNS TXT record takes 15 minutes and protects your domain's email reputation.",
+      commercialTier: 3,
+      impactScore: isMonitoring ? 5 : 5,
       effortScore: 2,
       estimatedTime: "15 minutes",
       copyPasteSnippet: dns.recommendedDmarcRecord ?? defaultValue,
@@ -248,6 +289,11 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
       title: "Add 1-Tap Click-to-Call & WhatsApp Lead Button",
       evidence: "No tel: click-to-call link or WhatsApp widget detected on the homepage.",
       clientImpact: "Captures high-intent mobile buyers who prefer instant messaging or calling over long forms.",
+      painConsequence:
+        "Mobile visitors who want a fast quote have to copy-paste your number manually instead of tapping once to message or call.",
+      fixOutcome:
+        "Adding a 1-tap WhatsApp and Call button turns more mobile visits into immediate quote conversations.",
+      commercialTier: 1,
       impactScore: 8,
       effortScore: 2,
       estimatedTime: "30 minutes",
@@ -263,6 +309,11 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
       title: `Create ${input.pageGapDiff.gaps.length} Missing Commercial Pages Competitors Rank For`,
       evidence: `Top competitor page gaps: ${topGaps}.`,
       clientImpact: "Expands your Google keyword footprint to capture buyers searching for specific services/products.",
+      painConsequence:
+        "Homeowners searching for these specific services on Google see your local competitors' dedicated pages first while your site is invisible.",
+      fixOutcome:
+        "Publishing dedicated service pages puts your business in front of ready-to-book local buyers searching for those exact jobs.",
+      commercialTier: 1,
       impactScore: 9,
       effortScore: 7,
       estimatedTime: "1–2 weeks",
@@ -399,17 +450,18 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
     });
   }
 
-  // 10. Security Headers (MDN Observatory)
+  // 10. Security Headers (Browser Security — Tier 3)
   if (mdn && (mdn.grade.startsWith("D") || mdn.grade === "F")) {
     rawOpps.push({
       id: "opp-security-headers",
       pillar: "securityEmailAiReadiness",
-      title: `Harden Browser Security Headers (Observatory Grade ${mdn.grade})`,
-      evidence: `${mdn.testsFailed} security header checks failed (${mdn.failedHeaders.slice(0, 3).join(", ")}).`,
-      clientImpact: "Protects visitors from clickjacking/XSS and boosts browser trust signals.",
+      title: `Harden Browser Security Headers (Currently Grade ${mdn.grade})`,
+      evidence: `Browser security check scored ${mdn.grade} with ${mdn.testsFailed} missing header checks.`,
+      clientImpact: "Protects visitors against clickjacking and browser warnings.",
+      commercialTier: 3,
       impactScore: 5,
-      effortScore: 5,
-      estimatedTime: "2–3 hours",
+      effortScore: 3,
+      estimatedTime: "1–2 hours",
     });
   }
 
@@ -463,14 +515,40 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
     }
   }
 
-  // Sort by impactScore desc, then effortScore asc, and cap at 8
-  const sorted = rawOpps
-    .sort((a, b) => b.impactScore - a.impactScore || a.effortScore - b.effortScore)
+  const hasTier1 = rawOpps.some((o) => o.commercialTier === 1);
+  const normalizedOpps = rawOpps.map((item) => {
+    const tier = item.commercialTier ?? 2;
+    const adjustedImpact =
+      tier === 3
+        ? hasTier1
+          ? Math.min(5, item.impactScore)
+          : Math.max(7, item.impactScore)
+        : item.impactScore;
+    return {
+      ...item,
+      commercialTier: tier,
+      impactScore: adjustedImpact,
+      painConsequence: item.painConsequence ?? item.clientImpact,
+      fixOutcome:
+        item.fixOutcome ??
+        "Resolving this strengthens local buyer trust and turns more website visits into direct enquiries.",
+    };
+  });
+
+  // Sort strictly by commercialTier ASC (Tier 1 -> Tier 2 -> Tier 3), then impactScore DESC, effortScore ASC
+  const sorted = normalizedOpps
+    .sort(
+      (a, b) =>
+        a.commercialTier - b.commercialTier ||
+        b.impactScore - a.impactScore ||
+        a.effortScore - b.effortScore,
+    )
     .slice(0, 8);
 
   const opportunities: DecisionOpportunity[] = sorted.map((item) => {
     const quadrant = classifyQuadrant(item.impactScore, item.effortScore);
-    const roadmapPhase = assignRoadmapPhase(quadrant, item.impactScore);
+    const roadmapPhase =
+      item.id === "opp-dmarc" ? "days_1_30" : assignRoadmapPhase(quadrant, item.impactScore);
     return {
       ...item,
       quadrant,
@@ -478,24 +556,24 @@ export function runDecisionEngine(input: DecisionEngineInput): DecisionEngineRes
     };
   });
 
-  // Observable Leak Chain & Primary Outreach Hook (zero invented revenue figures)
-  const leakPsi = input.modules.pagespeed.status === "ok" ? input.modules.pagespeed.data : null;
+  // Observable Leak Chain & Primary Outreach Hook (strictly Tier-1 when available)
   const leakAds = input.modules.paidAdSignals?.status === "ok" ? input.modules.paidAdSignals.data : null;
-  const mobLcp = leakPsi?.mobile?.vitals.lcpDisplay;
+  const mobLcpDisplay = effectiveSpeed.mobileLcpDisplay !== "N/A" ? effectiveSpeed.mobileLcpDisplay : null;
   let observableLeakChain: string | undefined;
   if (
     leakAds &&
     leakAds.adPixels.length > 0 &&
-    (leakAds.adSpendLeakWarning || (leakPsi?.mobile?.scores.performance ?? 100) < 60)
+    (leakAds.adSpendLeakWarning || (effectiveSpeed.effectiveScore ?? 100) < 60)
   ) {
-    const ctaGap = ux && !ux.croAudit.hasAboveFoldCtaMobile ? " and no visible CTA above the fold" : "";
-    observableLeakChain = `Running ${leakAds.adPixels.slice(0, 2).join(" + ")} while mobile loads in ${mobLcp ?? "slow time"}${ctaGap}.`;
+    const ctaGap = ux && !ux.croAudit.hasAboveFoldCtaMobile ? " with no visible CTA above the fold" : "";
+    observableLeakChain = `Running ${leakAds.adPixels.slice(0, 2).join(" + ")} while mobile takes ${mobLcpDisplay ?? "too long"} to load${ctaGap}.`;
   } else if (opportunities[0]) {
-    observableLeakChain = opportunities[0].evidence;
+    observableLeakChain = opportunities[0].painConsequence ?? opportunities[0].evidence;
   }
 
+  const tier1Lead = opportunities.find((o) => o.commercialTier === 1) ?? opportunities[0];
   const primaryOutreachHook =
-    observableLeakChain ?? opportunities[0]?.evidence ?? archetype.summary;
+    observableLeakChain ?? tier1Lead?.painConsequence ?? tier1Lead?.evidence ?? archetype.summary;
 
   return {
     archetype,

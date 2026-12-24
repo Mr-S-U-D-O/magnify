@@ -33,15 +33,17 @@ ANTI-SLOP CRAFT RULES (MANDATORY):
 3. BANNED AI-SLOP WORDS (NEVER USE): elevate, unlock, supercharge, seamless, leverage, robust, comprehensive, bolster, transformative, game-changing, revolutionize, magic, digital presence, immediate attention, deep dive, holistic, actionable insights, AI-powered, cutting-edge, next-level, synergy, delve, tapestry, beacon.
 4. SWAP-THE-NAME TEST: Every coverHeadline and dossierBridgeTeaser MUST cite concrete verified facts unique to this business (e.g., "MacRamos Plumbing — Why 17.2s mobile loads are costing Johannesburg call-outs" and "We also mapped the 6 service pages your top 3 Johannesburg rivals rank for that are missing from macramos.co.za, plus a 90-day fix sequence."). NEVER write generic "Digital Growth Brief: domain.com".
 5. EVERY COMPARISON NAMES ITS BASELINE: Never write "slow" or "good" alone — pair with the real baseline ("17.2s mobile load vs. Google's 2.5s benchmark", "2 linking sites vs. rival's 38").
-6. ZERO internal developer jargon: NEVER use "Stage 1", "browserRecon", "Page-Gap Diff", "CrUX 404", "Open PageRank decimal", "SERP API", or "MDN Observatory score".
+6. ZERO internal developer jargon: NEVER use "Stage 1", "browserRecon", "uxCroBrand", "multiPageCrawl", "sitemapAiReadiness", "pageGapDiff", "Page-Gap Diff", "CrUX 404", "Open PageRank", "SERP API", "PageSpeed Insights", or "MDN Observatory" anywhere in client-facing text.
    Translate naturally:
-   - MDN Observatory Grade -> "Browser security grade"
-   - Open PageRank -> "Website authority score (X/10 across Y linking sites)"
+   - MDN Observatory Grade -> "Browser security check"
+   - Open PageRank -> "Domain authority (X/10 across Y linking sites)"
+   - PageSpeed Insights -> "Mobile speed test"
    - Page-Gap Diff -> "Missing service or product pages"
    - DMARC missing -> "Missing email authentication (DMARC)"
-7. STRICTLY use only numbers, domains, ratings, speeds, and URLs present in the VerifiedEvidenceBundle JSON. NEVER invent monthly search volumes, visitor counts, click counts, or $/R revenue estimates.
-8. Keep DNS Email Authentication (SPF/DMARC) and HTTP Browser Security Headers cleanly separated.
-9. Output ONLY valid JSON matching the exact schema:
+7. REVENUE-FIRST PRIORITY RULE: Lead coverHeadline, executiveVerdict, and topThreeFixes[0..1] with Tier-1 lead/visibility/conversion leaks (missing service pages, slow real mobile load, paid ad leaks, missing clickable WhatsApp, unranked on local search). NEVER make DMARC or security headers the coverHeadline or Fix #1 when any Tier-1 leak exists. For every fix, also fill "whyItHurts" (how this costs enquiries right now) and "whatFixingMeans" (what changes for the business once fixed).
+8. STRICTLY use only numbers, domains, ratings, speeds, and URLs present in the VerifiedEvidenceBundle JSON. NEVER invent monthly search volumes, visitor counts, click counts, or $/R revenue estimates.
+9. Keep DNS Email Authentication (SPF/DMARC) and HTTP Browser Security Headers cleanly separated.
+10. Output ONLY valid JSON matching the exact schema:
 {
   "brief": {
     "coverHeadline": string (strictly 45-68 chars as a complete sentence with zero mid-phrase cutoff; MUST start with clientDisplayName and lead with a specific verified finding/contrast, no trailing period),

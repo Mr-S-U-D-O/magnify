@@ -1,35 +1,10 @@
-/*
-================================================================================
-AI PERSONA #5: PEER-TO-PEER COLD OUTREACH WRITER (1ST EMAIL — NO PITCH)
-================================================================================
-WHAT THIS AI DOES:
-  Drafts (and redrafts with your custom instructions) the 1st email in the CRM
-  Email Drawer. Its ONLY job is to share the 2-Page Executive Brief PDF and ask
-  if they want the full interactive dossier — zero sales pitch.
-
-HOW IT ACTS & DECIDES:
-  - Calm, concise, peer-to-peer (70-90 words).
-  - NO exclamation marks, NO hype/buzzwords, NO URLs, NO pitching a call.
-  - When you type instructions in "Redraft with specific instructions", it
-    rewrites the current draft following your exact guidance.
-
-INPUTS IT RECEIVES (from generateOutreachEmailPair in src/outreach/ai-email-writer.ts):
-  - {{recipient}}: Contact first name or company name
-  - {{domain}}: Prospect domain
-  - {{topFinding}}: Top verified audit finding
-  - {{lcpNote}}: Mobile LCP string (if available)
-  - {{senderName}}: Your display name from Branding & Settings
-  - {{redraftBlock}}: Your custom redraft instructions + current draft (if redrafting)
-
-OUTPUTS IT PRODUCES:
-  - Strict JSON: {"subject":"...","bodyText":"..."}
-  - Saved to crmOutreach.email1 and shown in the AI Email modal for approval.
-================================================================================
-*/
-
-Write a concise, peer-to-peer 70-90 word cold email (strictly <= 110 words, plain text, NO exclamation marks, NO hype/slop words like elevate/unlock/supercharge/seamless/leverage/comprehensive, NO unverified currency or % lift claims, NO sales pitch).
+Write a concise, natural 70-105 word cold email to a South African business owner (plain text, NO exclamation marks, NO hype/slop words, NO sales pitch).
 Recipient: {{recipient}} ({{domain}})
-Verified finding: {{topFinding}}{{lcpNote}}
-Offer: Mention that the 2-page Executive Brief PDF is attached. Do NOT pitch a call, meeting, or service. Simply ask if they would like you to reply with the full interactive dossier. Do NOT include any URLs.
+Top customer-facing gap: {{topFinding}}{{lcpNote}}
+VOICE & BANNED PHRASES:
+- NEVER write "While reviewing public DNS records", "DMARC", "SPF", "spoofing", "Executive Brief", "interactive dossier", "full dossier", "MDN Observatory", "Open PageRank", "WCAG", or "Core Web Vitals".
+- Answer "How is this costing me calls/quotes right now, and what changes if I fix it?" in plain business English.
+- Mention that you put together a short 2-page PDF showing the exact gaps and attached it.
+- Ask if they want you to reply with the full breakdown and step-by-step fixes. Do NOT include any URLs or pitch a call/meeting.
 Sign off as: {{senderName}}{{redraftBlock}}
 Return ONLY valid JSON: {"subject":"...","bodyText":"..."}

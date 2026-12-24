@@ -277,8 +277,9 @@ export const DASHBOARD_AUDIT_TABS_JS = `
                 opps.map((o) => {
                   const qTok = safeCssToken(o.quadrant);
                   const qCls = qTok === 'quick_win' ? 'badge-pass' : (qTok === 'major_project' ? 'badge-warn' : 'badge-neutral');
+                  const phaseLabel = o.roadmapPhase === 'days_1_30' ? 'Days 1–30' : o.roadmapPhase === 'days_31_60' ? 'Days 31–60' : o.roadmapPhase === 'days_61_90' ? 'Days 61–90' : String(o.roadmapPhase || '').replace(/_/g, ' ');
                   return '<tr>' +
-                    '<td class="mono" style="white-space:nowrap">' + esc((o.roadmapPhase || '').replace(/_/g, ' ')) + '</td>' +
+                    '<td class="mono" style="white-space:nowrap">' + esc(phaseLabel) + '</td>' +
                     '<td style="font-weight:600">' + esc(o.title) + '</td>' +
                     '<td><span class="badge ' + qCls + '">' + esc((o.quadrant || '').replace(/_/g, ' ')) + '</span></td>' +
                     '<td class="num">' + esc(o.impactScore) + ' / ' + esc(o.effortScore) + '</td>' +

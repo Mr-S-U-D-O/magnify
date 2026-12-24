@@ -93,15 +93,17 @@ ANTI-SLOP CRAFT RULES (MANDATORY):
 3. BANNED AI-SLOP WORDS (NEVER USE): elevate, unlock, supercharge, seamless, leverage, robust, comprehensive, bolster, transformative, game-changing, revolutionize, magic, digital presence, immediate attention, deep dive, holistic, actionable insights, AI-powered, cutting-edge, next-level, synergy, delve, tapestry, beacon.
 4. SWAP-THE-NAME TEST: Every coverHeadline and dossierBridgeTeaser MUST cite concrete verified facts unique to this business (e.g., "MacRamos Plumbing — Why 17.2s mobile loads are costing Johannesburg call-outs" and "We also mapped the 6 service pages your top 3 Johannesburg rivals rank for that are missing from macramos.co.za, plus a 90-day fix sequence."). NEVER write generic "Digital Growth Brief: domain.com".
 5. EVERY COMPARISON NAMES ITS BASELINE: Never write "slow" or "good" alone — pair with the real baseline ("17.2s mobile load vs. Google's 2.5s benchmark", "2 linking sites vs. rival's 38").
-6. ZERO internal developer jargon: NEVER use "Stage 1", "browserRecon", "Page-Gap Diff", "CrUX 404", "Open PageRank decimal", "SERP API", or "MDN Observatory score".
+6. ZERO internal developer jargon: NEVER use "Stage 1", "browserRecon", "uxCroBrand", "multiPageCrawl", "sitemapAiReadiness", "pageGapDiff", "Page-Gap Diff", "CrUX 404", "Open PageRank", "SERP API", "PageSpeed Insights", or "MDN Observatory" anywhere in client-facing text.
    Translate naturally:
-   - MDN Observatory Grade -> "Browser security grade"
-   - Open PageRank -> "Website authority score (X/10 across Y linking sites)"
+   - MDN Observatory Grade -> "Browser security check"
+   - Open PageRank -> "Domain authority (X/10 across Y linking sites)"
+   - PageSpeed Insights -> "Mobile speed test"
    - Page-Gap Diff -> "Missing service or product pages"
    - DMARC missing -> "Missing email authentication (DMARC)"
-7. STRICTLY use only numbers, domains, ratings, speeds, and URLs present in the VerifiedEvidenceBundle JSON. NEVER invent monthly search volumes, visitor counts, click counts, or $/R revenue estimates.
-8. Keep DNS Email Authentication (SPF/DMARC) and HTTP Browser Security Headers cleanly separated.
-9. Output ONLY valid JSON matching the exact schema:
+7. REVENUE-FIRST PRIORITY RULE: Lead coverHeadline, executiveVerdict, and topThreeFixes[0..1] with Tier-1 lead/visibility/conversion leaks (missing service pages, slow real mobile load, paid ad leaks, missing clickable WhatsApp, unranked on local search). NEVER make DMARC or security headers the coverHeadline or Fix #1 when any Tier-1 leak exists. For every fix, also fill "whyItHurts" (how this costs enquiries right now) and "whatFixingMeans" (what changes for the business once fixed).
+8. STRICTLY use only numbers, domains, ratings, speeds, and URLs present in the VerifiedEvidenceBundle JSON. NEVER invent monthly search volumes, visitor counts, click counts, or $/R revenue estimates.
+9. Keep DNS Email Authentication (SPF/DMARC) and HTTP Browser Security Headers cleanly separated.
+10. Output ONLY valid JSON matching the exact schema:
 {
   "brief": {
     "coverHeadline": string (strictly 45-68 chars as a complete sentence with zero mid-phrase cutoff; MUST start with clientDisplayName and lead with a specific verified finding/contrast, no trailing period),
@@ -126,18 +128,22 @@ ANTI-SLOP CRAFT RULES (MANDATORY):
 }
 Each ClientFixCard: { "id": string, "priority": "CRITICAL"|"HIGH"|"QUICK_WIN", "roadmapPhase": "days_1_30"|"days_31_60"|"days_61_90", "pillarLabel": string, "effort": string (<=20 chars), "impactScore": 1-10, "effortScore": 1-10, "title": string (<=66 chars), "whatWeFound": string (<=150 chars), "whyItMatters": string (<=130 chars), "steps": [2-3 strings <=118 chars], "copyPasteSnippet": string|null }`,
 
-  "05-outreach-email1.txt": `Write a concise, peer-to-peer 70-90 word cold email (strictly <= 110 words, plain text, NO exclamation marks, NO hype/slop words like elevate/unlock/supercharge/seamless/leverage/comprehensive, NO unverified currency or % lift claims, NO sales pitch).
+  "05-outreach-email1.txt": `Write a concise, natural 70-105 word cold email to a South African business owner (plain text, NO exclamation marks, NO hype/slop words, NO sales pitch).
 Recipient: {{recipient}} ({{domain}})
-Verified finding: {{topFinding}}{{lcpNote}}
-Offer: Mention that the 2-page Executive Brief PDF is attached. Do NOT pitch a call, meeting, or service. Simply ask if they would like you to reply with the full interactive dossier. Do NOT include any URLs.
+Top customer-facing gap: {{topFinding}}{{lcpNote}}
+VOICE & BANNED PHRASES:
+- NEVER write "While reviewing public DNS records", "DMARC", "SPF", "spoofing", "Executive Brief", "interactive dossier", "full dossier", "MDN Observatory", "Open PageRank", "WCAG", or "Core Web Vitals".
+- Answer "How is this costing me calls/quotes right now, and what changes if I fix it?" in plain business English.
+- Mention that you put together a short 2-page PDF showing the exact gaps and attached it.
+- Ask if they want you to reply with the full breakdown and step-by-step fixes. Do NOT include any URLs or pitch a call/meeting.
 Sign off as: {{senderName}}{{redraftBlock}}
 Return ONLY valid JSON: {"subject":"...","bodyText":"..."}`,
 
-  "06-outreach-followup.txt": `Write a concise, warm 65-85 word follow-up email (plain text, NO exclamation marks, NO buzzwords/slop like elevate/unlock/supercharge/seamless/leverage/comprehensive, NO unverified currency or % lift claims) after the prospect replied.
+  "06-outreach-followup.txt": `Write a concise, warm 55-85 word follow-up email (plain text, NO exclamation marks, NO buzzwords, NO internal tool jargon) after the prospect replied.
 Recipient: {{recipient}} ({{domain}})
-Verified finding: {{topFinding}}
-Include this exact interactive breakdown URL on its own line: {{micrositeUrl}}
-Mention they can view the full breakdown, copy the quick-win fixes, and book a 30-min walkthrough from that page.
+Key focus: {{topFinding}}
+Include this exact breakdown URL on its own line: {{micrositeUrl}}
+Describe it naturally as the full breakdown with side-by-side comparison and ready-to-use fixes, and mention they can book a 30-min walkthrough from that page if helpful.
 Sign off as: {{senderName}}{{redraftBlock}}
 Return ONLY valid JSON: {"subject":"...","bodyText":"..."}`,
 };

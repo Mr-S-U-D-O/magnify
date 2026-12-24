@@ -183,7 +183,7 @@ export function analyzeSiteHygieneAndBuildEvidenceBag(params: {
     jsonLdAddresses.some((a) => !a.poisoned && Boolean(a.postalCode || a.streetAddress)) ||
     /\b\d{4}\b/.test(contactSegments.join(" "));
 
-  if (!hasStreetOrPostal) {
+  if (browserRecon && !hasStreetOrPostal) {
     diagnostics.push({
       code: "MISSING_ADDRESS_ELEMENT",
       severity: "medium",
@@ -208,7 +208,7 @@ export function analyzeSiteHygieneAndBuildEvidenceBag(params: {
     bodyText: bodyQ.cleanedText.slice(0, 400),
   });
 
-  if (h1Count === 0 && (bodyWords < 40 || !tradeCheck.trade)) {
+  if (browserRecon && h1Count === 0 && (bodyWords < 40 || !tradeCheck.trade)) {
     diagnostics.push({
       code: "VAGUE_HOMEPAGE_OFFER",
       severity: "high",

@@ -151,7 +151,8 @@ export function prepareSerpCandidatePool(params: {
     for (const lp of serp.localPack ?? []) {
       const rawSite = lp.website || lp.domain || "";
       const dom = rawSite ? toRegistrableDomain(rawSite) : "";
-      if (!dom || seenDomains.has(dom)) continue;
+      if (!dom || seenDomains.has(dom) || dom === prospectDomain) continue;
+      if (isExcludedCompetitorDomain(dom, regions).excluded) continue;
       seenDomains.add(dom);
       const sampleUrl = rawSite.startsWith("http") ? rawSite : `https://${dom}`;
       orderedCandidates.push({

@@ -29,6 +29,10 @@ interface BrightDataOrganicItem {
   title?: string;
   link?: string;
   url?: string;
+  display_link?: string;
+  displayed_link?: string;
+  clean_url?: string;
+  source_url?: string;
   description?: string;
 }
 
@@ -104,16 +108,71 @@ function extractDomain(urlStr: string): string {
   }
 }
 
+function isGoogleGotoOrRedirect(urlStr: string): boolean {
+  try {
+    const u = new URL(urlStr);
+    const host = u.hostname.toLowerCase();
+    return (
+      (host === "google.com" || host.endsWith(".google.com") || host === "google.co.za") &&
+      (u.pathname.startsWith("/goto") || u.pathname.startsWith("/url"))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function recoverBrightDataOrganicUrl(item: BrightDataOrganicItem): {
+  url: string;
+  unrecoverableGoto: boolean;
+} {
+  const rawUrl = (item.link ?? item.url ?? "").trim();
+  if (!rawUrl || !isGoogleGotoOrRedirect(rawUrl)) {
+    return { url: rawUrl, unrecoverableGoto: false };
+  }
+
+  try {
+    const u = new URL(rawUrl);
+    const qUrl = u.searchParams.get("q") ?? u.searchParams.get("url");
+    if (qUrl && /^https?:\/\//i.test(qUrl) && !isGoogleGotoOrRedirect(qUrl)) {
+      return { url: qUrl, unrecoverableGoto: false };
+    }
+  } catch {
+    // ignore malformed URL
+  }
+
+  for (const cand of [item.clean_url, item.source_url, item.display_link, item.displayed_link]) {
+    const c = cand?.trim();
+    if (!c) continue;
+    const withScheme = /^https?:\/\//i.test(c) ? c : `https://${c.replace(/^\/+/, "")}`;
+    const dom = extractDomain(withScheme);
+    if (dom && !dom.startsWith("google.") && !isGoogleGotoOrRedirect(withScheme)) {
+      return { url: withScheme, unrecoverableGoto: false };
+    }
+  }
+
+  const snippetUrl = item.description?.match(/https?:\/\/[^\s"'<>)]+/i)?.[0];
+  if (snippetUrl && !isGoogleGotoOrRedirect(snippetUrl)) {
+    return { url: snippetUrl, unrecoverableGoto: false };
+  }
+
+  return { url: rawUrl, unrecoverableGoto: true };
+}
+
 export function normalizeBrightDataResponse(
   raw: BrightDataPayload,
   params: SerpSearchParams,
-): SerpSearchResponse {
+): SerpSearchResponse & { unrecoverableGotoCount?: number } {
   const organic: SerpOrganicEntry[] = [];
+  let unrecoverableGotoCount = 0;
   for (let i = 0; i < (raw.organic ?? []).length; i++) {
     const item = raw.organic![i]!;
-    const url = item.link ?? item.url ?? "";
+    const recovered = recoverBrightDataOrganicUrl(item);
+    const url = recovered.url;
     const domain = extractDomain(url);
     if (!url || !domain) continue;
+    if (recovered.unrecoverableGoto || domain === "google.com" || domain === "google.co.za") {
+      unrecoverableGotoCount += 1;
+    }
     organic.push({
       position: typeof item.rank === "number" ? item.rank : i + 1,
       title: item.title ?? domain,
@@ -221,11 +280,17 @@ export function normalizeBrightDataResponse(
     ...(relatedSearches.length > 0 ? { relatedSearches } : {}),
     ...(paidAds.length > 0 ? { paidAds } : {}),
     ...(estimatedTotalResults !== null ? { estimatedTotalResults } : {}),
+    ...(unrecoverableGotoCount > 0 ? { unrecoverableGotoCount } : {}),
   };
 }
 
 export class BrightDataSerpProvider implements SerpProvider {
   readonly name = "brightdata";
+  private readonly fetchFn?: typeof fetch;
+
+  constructor(options?: { fetchFn?: typeof fetch }) {
+    this.fetchFn = options?.fetchFn;
+  }
 
   async search(params: SerpSearchParams): Promise<ModuleResult<SerpSearchResponse>> {
     const cacheKey = `${this.name}::${params.engine}::${params.country}::${params.location ?? ""}::${params.query}`;
@@ -257,22 +322,21 @@ export class BrightDataSerpProvider implements SerpProvider {
         for (let attempt = 0; attempt <= 1; attempt++) {
           await recordApiUsage("brightDataSerp", 1).catch(() => {});
           try {
-            const res = await fetchWithTimeout(
-              "https://api.brightdata.com/request",
-              {
-                method: "POST",
-                headers: {
-                  Authorization: `Bearer ${apiKey}`,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  zone,
-                  url: targetUrl,
-                  format: "raw",
-                }),
+            const reqInit: RequestInit = {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                "Content-Type": "application/json",
               },
-              timeoutMs,
-            );
+              body: JSON.stringify({
+                zone,
+                url: targetUrl,
+                format: "raw",
+              }),
+            };
+            const res = this.fetchFn
+              ? await this.fetchFn("https://api.brightdata.com/request", reqInit)
+              : await fetchWithTimeout("https://api.brightdata.com/request", reqInit, timeoutMs);
             lastStatus = res.status;
 
             if ((res.status === 429 || res.status >= 500) && attempt === 0) {
@@ -289,8 +353,20 @@ export class BrightDataSerpProvider implements SerpProvider {
 
             const raw = (await res.json()) as BrightDataPayload;
             const normalized = normalizeBrightDataResponse(raw, params);
+            const gotoCount = normalized.unrecoverableGotoCount ?? 0;
+            if (
+              params.engine === "google" &&
+              normalized.organic.length >= 4 &&
+              gotoCount / normalized.organic.length > 0.5
+            ) {
+              return makeModuleResult<SerpSearchResponse>(SOURCE, "error", null, startedAtMs, {
+                httpStatus: 200,
+                reason: "Bright Data returned obfuscated google.com/goto links",
+              });
+            }
 
-            return makeModuleResult<SerpSearchResponse>(SOURCE, "ok", normalized, startedAtMs, {
+            const { unrecoverableGotoCount: _ignored, ...cleanResp } = normalized;
+            return makeModuleResult<SerpSearchResponse>(SOURCE, "ok", cleanResp, startedAtMs, {
               httpStatus: 200,
             });
           } catch (err) {

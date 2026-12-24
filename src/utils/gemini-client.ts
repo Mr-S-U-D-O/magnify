@@ -7,6 +7,7 @@ import { z } from "zod";
 import { edgeFetchWithTimeout } from "./edge-fetch.js";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const FALLBACK_GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"] as const;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_RETRY_DELAYS_MS = [600];
 
@@ -94,15 +95,16 @@ export async function callGeminiJson<T>(
 
   const rawKey = "apiKey" in options ? options.apiKey : envApiKey;
   const apiKey = normalizeSecret(rawKey);
-  const model = (options.model?.trim() || envModel?.trim() || DEFAULT_GEMINI_MODEL);
+  const primaryModel = (options.model?.trim() || envModel?.trim() || DEFAULT_GEMINI_MODEL);
 
   if (!apiKey) {
-    return { ok: false, error: "GEMINI_API_KEY is unset", model };
+    return { ok: false, error: "GEMINI_API_KEY is unset", model: primaryModel };
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model,
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const candidateModels = [
+    primaryModel,
+    ...FALLBACK_GEMINI_MODELS.filter((m) => m !== primaryModel),
+  ];
 
   const payload: Record<string, unknown> = {
     ...(options.systemInstruction
@@ -122,73 +124,91 @@ export async function callGeminiJson<T>(
 
   let lastError = "Unknown Gemini error";
   let lastStatus: number | undefined;
+  let lastModel = primaryModel;
 
-  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-    try {
-      if (options.onUsage) {
-        await Promise.resolve(options.onUsage(1)).catch(() => {});
-      }
+  for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx++) {
+    const model = candidateModels[modelIdx]!;
+    lastModel = model;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model,
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-      const res = await edgeFetchWithTimeout(
-        endpoint,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        },
-        timeoutMs,
-        fetchFn,
-      );
+    let shouldFailoverModel = false;
 
-      lastStatus = res.status;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      try {
+        if (options.onUsage) {
+          await Promise.resolve(options.onUsage(1)).catch(() => {});
+        }
 
-      if ((res.status === 429 || res.status === 503) && attempt < retryDelays.length) {
-        await sleep(retryDelays[attempt]!);
-        continue;
-      }
-
-      if (!res.ok) {
-        const errBody = await res.text().catch(() => "");
-        lastError = redactKey(
-          `Gemini API returned HTTP ${res.status}: ${errBody.slice(0, 160)}`,
-          apiKey,
+        const res = await edgeFetchWithTimeout(
+          endpoint,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          },
+          timeoutMs,
+          fetchFn,
         );
-        break;
-      }
 
-      const json = (await res.json()) as GeminiGenerateResponse;
-      const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!rawText) {
-        lastError = "Gemini response contained no text";
-        if (attempt < retryDelays.length) {
+        lastStatus = res.status;
+
+        if ((res.status === 429 || res.status === 503) && attempt < retryDelays.length) {
           await sleep(retryDelays[attempt]!);
           continue;
         }
-        break;
-      }
 
-      const stripped = stripMarkdownJsonFences(rawText);
-      const parsedJson = JSON.parse(stripped) as unknown;
-      const validated = options.schema.safeParse(parsedJson);
+        if (!res.ok) {
+          const errBody = await res.text().catch(() => "");
+          lastError = redactKey(
+            `Gemini API returned HTTP ${res.status}: ${errBody.slice(0, 160)}`,
+            apiKey,
+          );
+          if (res.status === 503 || res.status === 429 || res.status === 404) {
+            shouldFailoverModel = true;
+          }
+          break;
+        }
 
-      if (!validated.success) {
-        lastError = `Gemini JSON failed schema validation: ${
-          validated.error.issues[0]?.message ?? "invalid"
-        }`;
+        const json = (await res.json()) as GeminiGenerateResponse;
+        const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!rawText) {
+          lastError = "Gemini response contained no text";
+          if (attempt < retryDelays.length) {
+            await sleep(retryDelays[attempt]!);
+            continue;
+          }
+          break;
+        }
+
+        const stripped = stripMarkdownJsonFences(rawText);
+        const parsedJson = JSON.parse(stripped) as unknown;
+        const validated = options.schema.safeParse(parsedJson);
+
+        if (!validated.success) {
+          lastError = `Gemini JSON failed schema validation: ${
+            validated.error.issues[0]?.message ?? "invalid"
+          }`;
+          if (attempt < retryDelays.length) {
+            await sleep(retryDelays[attempt]!);
+            continue;
+          }
+          break;
+        }
+
+        return { ok: true, data: validated.data, model, rawText: stripped };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        lastError = redactKey(msg, apiKey);
         if (attempt < retryDelays.length) {
           await sleep(retryDelays[attempt]!);
-          continue;
         }
-        break;
       }
+    }
 
-      return { ok: true, data: validated.data, model, rawText: stripped };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      lastError = redactKey(msg, apiKey);
-      if (attempt < retryDelays.length) {
-        await sleep(retryDelays[attempt]!);
-      }
+    if (!shouldFailoverModel) {
+      break;
     }
   }
 
@@ -196,6 +216,6 @@ export async function callGeminiJson<T>(
     ok: false,
     error: lastError,
     ...(lastStatus !== undefined ? { status: lastStatus } : {}),
-    model,
+    model: lastModel,
   };
 }

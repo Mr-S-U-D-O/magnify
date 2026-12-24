@@ -227,6 +227,73 @@ const PILLAR_PLAIN_LABELS: Record<V3PillarKey, string> = {
   securityEmailAiReadiness: "Security & AI",
 };
 
+function buildConcreteFixSteps(opp: DecisionOpportunity): string[] {
+  const id = opp.id.toLowerCase();
+  if (id.includes("missing-money-pages")) {
+    return [
+      "Create dedicated service and area landing pages for the missing commercial topics found on competitors.",
+      "Include a clear H1 with your trade and service area, local project proof, and a direct quote or WhatsApp CTA above the fold.",
+      "Submit the updated XML sitemap in Google Search Console and link the new pages from your main navigation.",
+    ];
+  }
+  if (id.includes("gbp") || id.includes("reviews")) {
+    return [
+      "Claim or verify your Google Business Profile with your exact trading name, primary trade category, and local service area.",
+      "Send a direct Google review link via WhatsApp or SMS to your last 10–15 completed customers.",
+      "Upload fresh project photos and weekly updates to strengthen Google Maps pack visibility.",
+    ];
+  }
+  if (id.includes("social")) {
+    return [
+      "Link your active Facebook, Instagram, or LinkedIn profiles clearly in your website header and footer.",
+      "Publish 2–3 recent local job photos or before-and-after posts per week showing your service area.",
+      "Pin your direct phone and WhatsApp booking details on each profile so visitors can enquire immediately.",
+    ];
+  }
+  if (id.includes("ai-readiness") || id.includes("llms")) {
+    return [
+      "Publish the ready-to-use llms.txt file below at your domain root so AI search engines index your core services accurately.",
+      "Add LocalBusiness JSON-LD schema with your business name, phone number, address, and service suburbs.",
+      "Add a concise FAQ block answering common customer pricing, turnaround, and area questions.",
+    ];
+  }
+  if (id.includes("speed") || id.includes("lcp")) {
+    return [
+      "Compress hero and gallery images to WebP/AVIF and set explicit width/height attributes to prevent layout shift.",
+      "Defer non-critical third-party scripts and enable page caching and CDN compression on your host.",
+      "Test your homepage in PageSpeed Insights to confirm mobile LCP drops under 2.5s.",
+    ];
+  }
+  if (id.includes("onpage") || id.includes("h1") || id.includes("meta")) {
+    return [
+      "Add a single clear H1 headline on the homepage stating your core trade and local service area.",
+      "Write unique meta titles (50–60 chars) and meta descriptions (140–155 chars) for every commercial page.",
+      "Add descriptive alt text to all service and project images.",
+    ];
+  }
+  if (id.includes("dmarc") || id.includes("spf")) {
+    return [
+      "Publish the SPF and DMARC TXT records below in your domain DNS zone.",
+      "Start with p=quarantine (or p=none with a reporting address) and monitor outgoing mail alignment for 7 days.",
+      "Verify your domain passes SPF, DKIM, and DMARC checks before sending quote follow-ups.",
+    ];
+  }
+  if (id.includes("cta") || id.includes("whatsapp") || id.includes("call")) {
+    return [
+      "Place a high-contrast quote or booking button above the fold on both mobile and desktop.",
+      "Convert plain-text phone numbers into clickable tel: and WhatsApp wa.me links.",
+      "Test the enquiry path on a mobile phone to confirm a visitor can reach you in one tap.",
+    ];
+  }
+  return [
+    `Update the affected setting (${truncateAtWordBoundary(opp.evidence, 72)}).`,
+    opp.copyPasteSnippet
+      ? "Apply the ready-to-use configuration snippet below to your site or DNS settings."
+      : `Complete the configuration change (${opp.estimatedTime}).`,
+    "Check the live page or DNS validator to confirm the issue is resolved.",
+  ];
+}
+
 function opportunityToClientFixCard(opp: DecisionOpportunity): ClientFixCard {
   const priority: ClientFixCard["priority"] =
     opp.impactScore >= 9
@@ -235,13 +302,7 @@ function opportunityToClientFixCard(opp: DecisionOpportunity): ClientFixCard {
         ? "QUICK_WIN"
         : "HIGH";
 
-  const steps: string[] = [
-    `Review the affected area: ${truncateAtWordBoundary(opp.evidence, 92)}`,
-    opp.copyPasteSnippet
-      ? "Apply the ready-to-use configuration snippet below to your site or DNS settings."
-      : `Implement this update with your web team (${opp.estimatedTime}).`,
-    "Re-verify the live page on mobile and desktop once published.",
-  ];
+  const steps = buildConcreteFixSteps(opp);
 
   return {
     id: opp.id,
@@ -323,8 +384,16 @@ export function buildDeterministicDualNarrative(
   const executiveVerdict = `Your website scores ${score}/100 overall and ${rankPhrase} for "${bundle.targetQuery}". ${archetype?.primaryBottleneck ? `Your biggest opportunity is resolving ${archetype.primaryBottleneck.toLowerCase()}.` : "Focused fixes below will lift visibility and conversions."}`;
 
   const comp1RankStr = comp1?.googleRank !== null && comp1?.googleRank !== undefined ? `#${comp1.googleRank}` : "unranked";
+  const comp1Metrics: string[] = [];
+  if (comp1 && comp1.mobilePerformance.value !== null && !/skipped|n\/a/i.test(comp1.mobilePerformance.display)) {
+    comp1Metrics.push(`${comp1.mobilePerformance.display} mobile speed`);
+  }
+  if (comp1 && comp1.openPageRank.value !== null && !/skipped|n\/a/i.test(comp1.openPageRank.display)) {
+    comp1Metrics.push(`${comp1.openPageRank.display} authority`);
+  }
+  const comp1MetricsStr = comp1Metrics.length > 0 ? ` (${comp1Metrics.join(", ")})` : "";
   const competitorTakeaway = comp1
-    ? `${comp1.domain} ranks ${comp1RankStr} on Google (${comp1.mobilePerformance.display} mobile speed, ${comp1.openPageRank.display} authority) while ${serp.missingMoneyPages.length > 0 ? `capturing ${serp.missingMoneyPages.length} service/product topics your site lacks.` : "competing for the same buyer searches."}`
+    ? `${comp1.domain} ranks ${comp1RankStr} on Google${comp1MetricsStr} while ${serp.missingMoneyPages.length > 0 ? `capturing ${serp.missingMoneyPages.length} service/product topics your site lacks.` : "competing for the same buyer searches."}`
     : `Competitors are actively capturing buyer searches for "${bundle.targetQuery}".`;
 
   const dossierBridgeTeaser = `We also mapped ${serp.missingMoneyPages.length > 0 ? `${serp.missingMoneyPages.length} missing service pages` : "your page-by-page crawl"}${brandRep?.peopleAlsoAsk.length ? `, ${brandRep.peopleAlsoAsk.length} buyer Google questions` : ""}, and a 90-day fix sequence for ${clientName}.`;

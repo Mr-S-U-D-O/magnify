@@ -283,6 +283,8 @@ export async function runBrowserRecon(
             contentSecurityPolicy: rawHeaders["content-security-policy"] ?? null,
           };
 
+          await page.addInitScript("window.__name = window.__name || function(t){return t};");
+          await page.evaluate("window.__name = window.__name || function(t){return t};");
           const dom = await page.evaluate(() => {
             const title = document.title?.trim() || null;
             const metaDescEl = document.querySelector('meta[name="description"]');
@@ -363,48 +365,69 @@ export async function runBrowserRecon(
             const EXCLUDE_TESTIMONIAL_RE =
               /\b(?:testimonial|reviews?|what\s+people\s+say|client\s+feedback)\b/i;
 
-            const isTestimonialContainer = (el: Element): boolean => {
+            const teamChunks: string[] = [];
+            const teamSeen = new Set<string>();
+            const contactChunks: string[] = [];
+            const contactSeen = new Set<string>();
+            const sectionNodes = Array.from(
+              document.querySelectorAll("section, article, div, h1, h2, h3, h4"),
+            );
+            for (const el of sectionNodes) {
+              const tag = el.tagName;
+              const isHeading = tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4";
               const idCls = `${el.id ?? ""} ${typeof el.className === "string" ? el.className : ""}`;
-              if (EXCLUDE_TESTIMONIAL_RE.test(idCls)) return true;
-              if (el.tagName === "BLOCKQUOTE" || el.querySelector("blockquote")) return true;
-              return false;
-            };
+              const headingText = isHeading ? (el.textContent ?? "") : "";
+              const container = isHeading
+                ? el.closest("section, article, div") ?? el.parentElement
+                : el;
+              if (!container) continue;
 
-            const collectAnchoredText = (anchorRe: RegExp, excludeTestimonials: boolean): string => {
-              const chunks: string[] = [];
-              const seen = new Set<string>();
-              const candidates = Array.from(
-                document.querySelectorAll("section, article, div, h1, h2, h3, h4"),
-              );
-              for (const el of candidates) {
-                const tag = el.tagName;
-                const isHeading = tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4";
-                const idCls = `${el.id ?? ""} ${typeof el.className === "string" ? el.className : ""}`;
-                const headingText = isHeading ? (el.textContent ?? "") : "";
-                const matched = isHeading
-                  ? anchorRe.test(headingText)
-                  : anchorRe.test(idCls);
-                if (!matched) continue;
-                const container = isHeading
-                  ? el.closest("section, article, div") ?? el.parentElement
-                  : el;
-                if (!container) continue;
-                if (excludeTestimonials && isTestimonialContainer(container)) continue;
-                const txt = (container.textContent ?? "").replace(/\s+/g, " ").trim();
-                if (txt.length < 15 || txt.length > 4000) continue;
-                if (excludeTestimonials && EXCLUDE_TESTIMONIAL_RE.test(txt.slice(0, 120))) continue;
-                const key = txt.slice(0, 80);
-                if (!seen.has(key)) {
-                  seen.add(key);
-                  chunks.push(txt);
+              if (teamChunks.join(" ").length < 2500) {
+                const teamMatched = isHeading
+                  ? TEAM_ANCHOR_RE.test(headingText)
+                  : TEAM_ANCHOR_RE.test(idCls);
+                if (teamMatched) {
+                  const cIdCls = `${container.id ?? ""} ${typeof container.className === "string" ? container.className : ""}`;
+                  const isTestim =
+                    EXCLUDE_TESTIMONIAL_RE.test(cIdCls) ||
+                    container.tagName === "BLOCKQUOTE" ||
+                    Boolean(container.querySelector("blockquote"));
+                  if (!isTestim) {
+                    const txt = (container.textContent ?? "").replace(/\s+/g, " ").trim();
+                    if (
+                      txt.length >= 15 &&
+                      txt.length <= 4000 &&
+                      !EXCLUDE_TESTIMONIAL_RE.test(txt.slice(0, 120))
+                    ) {
+                      const key = txt.slice(0, 80);
+                      if (!teamSeen.has(key)) {
+                        teamSeen.add(key);
+                        teamChunks.push(txt);
+                      }
+                    }
+                  }
                 }
-                if (chunks.join(" ").length >= 2500) break;
               }
-              return chunks.join(" ").slice(0, 2500);
-            };
 
-            const teamSectionText = collectAnchoredText(TEAM_ANCHOR_RE, true);
-            const contactSectionText = collectAnchoredText(CONTACT_ANCHOR_RE, false);
+              if (contactChunks.join(" ").length < 2500) {
+                const contactMatched = isHeading
+                  ? CONTACT_ANCHOR_RE.test(headingText)
+                  : CONTACT_ANCHOR_RE.test(idCls);
+                if (contactMatched) {
+                  const txt = (container.textContent ?? "").replace(/\s+/g, " ").trim();
+                  if (txt.length >= 15 && txt.length <= 4000) {
+                    const key = txt.slice(0, 80);
+                    if (!contactSeen.has(key)) {
+                      contactSeen.add(key);
+                      contactChunks.push(txt);
+                    }
+                  }
+                }
+              }
+            }
+
+            const teamSectionText = teamChunks.join(" ").slice(0, 2500);
+            const contactSectionText = contactChunks.join(" ").slice(0, 2500);
 
             const schemaTypes: string[] = [];
             const jsonLdRawAddresses: Array<Record<string, unknown>> = [];

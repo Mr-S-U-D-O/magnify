@@ -240,22 +240,25 @@ export function renderExecutiveBriefHtml(params: {
                   <th>Domain</th>
                   <th>Google</th>
                   <th>Mobile speed</th>
-                  <th>Authority</th>
+                  ${compRows.some((r) => r.openPageRank.value !== null) ? "<th>Authority</th>" : ""}
                   <th>Schema</th>
                 </tr>
               </thead>
               <tbody>
-                ${compRows
-                  .map(
-                    (r) => `<tr style="${r.role === "prospect" ? "background:#EFF6FC;font-weight:500;" : ""}">
+                ${(() => {
+                  const showAuthority = compRows.some((r) => r.openPageRank.value !== null);
+                  return compRows
+                    .map(
+                      (r) => `<tr style="${r.role === "prospect" ? "background:#EFF6FC;font-weight:500;" : ""}">
                       <td>${esc(r.domain)}${r.role === "prospect" ? " (You)" : ""}${r.benchmarkLabel ? ` <span style="font-size:6.8px;color:#64748B;font-weight:400;">(${esc(r.benchmarkLabel)})</span>` : ""}</td>
                       <td>${r.googleRank !== null ? `#${r.googleRank}` : "Unranked"}</td>
                       <td>${esc(r.mobilePerformance.display)}</td>
-                      <td>${esc(r.openPageRank.display === "0.0" ? "Unindexed" : r.openPageRank.display)}</td>
+                      ${showAuthority ? `<td>${esc(r.openPageRank.display === "0.0" ? "Unindexed" : r.openPageRank.display)}</td>` : ""}
                       <td>${esc(r.hasLocalOrOrgSchema.display)}</td>
                     </tr>`,
-                  )
-                  .join("")}
+                    )
+                    .join("");
+                })()}
               </tbody>
             </table>
             <div style="margin-top:5px;padding-top:5px;border-top:1px solid #E2E8F0;font-size:8px;color:#0F172A;">

@@ -1,3 +1,4 @@
+import { findSaGeoMentions } from "../constants/sa-geo-taxonomy.js";
 import type { CompetitorBenchmarkBundle } from "../orchestrator/competitor-benchmark.js";
 import type { Stage1AuditReport } from "../types/audit.js";
 
@@ -31,6 +32,7 @@ const BOILERPLATE_PREFIXES = [
   "/cookie",
   "/disclaimer",
   "/sitemap",
+  "/locations.kml",
   "/contact",
   "/about",
   "/cart",
@@ -41,11 +43,70 @@ const BOILERPLATE_PREFIXES = [
   "/search",
   "/wp-",
   "/feed",
+  "/rss",
   "/author/",
   "/tag/",
   "/category/",
   "/page/",
+  "/thank-you",
+  "/thanks",
+  "/thankyou",
+  "/hello-world",
+  "/sample-page",
+  "/sample",
+  "/uncategorized",
+  "/coming-soon",
+  "/maintenance",
+  "/404",
 ];
+
+const BOILERPLATE_SEGMENTS = new Set([
+  "thank-you",
+  "thanks",
+  "thankyou",
+  "hello-world",
+  "sample-page",
+  "sample",
+  "uncategorized",
+  "test",
+  "demo",
+  "coming-soon",
+  "maintenance",
+  "privacy",
+  "privacy-policy",
+  "terms",
+  "terms-and-conditions",
+  "cookie",
+  "cookies",
+  "disclaimer",
+  "sitemap",
+  "locations.kml",
+  "feed",
+  "rss",
+  "wp-admin",
+  "wp-login",
+  "cart",
+  "checkout",
+  "my-account",
+  "login",
+  "register",
+  "search",
+  "author",
+  "tag",
+  "category",
+  "404",
+  "index",
+  "service",
+  "services",
+  "home",
+  "page",
+  "post",
+  "blog",
+  "news",
+  "contact",
+  "about",
+  "about-us",
+]);
 
 const STOP_WORDS = new Set([
   "the",
@@ -168,15 +229,20 @@ const MARKETPLACE_UTILITY_PREFIXES = [
 const GENERIC_NAV_LABELS = new Set(["home", "services", "more", "view all", "learn more", "click here"]);
 
 export function isBoilerplatePath(rawPath: string): boolean {
-  const lower = rawPath.toLowerCase();
+  const lower = rawPath.toLowerCase().split("?")[0]?.split("#")[0] ?? "";
   if (lower === "/" || lower === "") return true;
   if (BOILERPLATE_PREFIXES.some((p) => lower.startsWith(p))) return true;
+  const segs = lower.split("/").filter(Boolean);
+  if (segs.length === 1 && BOILERPLATE_SEGMENTS.has(segs[0]!)) return true;
+  if (segs.some((s) => BOILERPLATE_SEGMENTS.has(s) && s !== "service" && s !== "services" && s !== "blog" && s !== "news" && s !== "page")) {
+    return true;
+  }
   if (MARKETPLACE_UTILITY_PREFIXES.some((p) => lower === p || lower.startsWith(`${p}/`) || lower.startsWith(p))) {
     return true;
   }
   if (/^\/\d{4}(\/\d{2})?(\/|$)/.test(lower)) return true; // Date archive e.g. /2022/04/
   if (/^\/\d+\/?$/.test(lower)) return true; // Pure numeric ID
-  if (/\.(pdf|jpg|jpeg|png|gif|webp|svg|xml)$/i.test(lower)) return true;
+  if (/\.(pdf|jpg|jpeg|png|gif|webp|svg|xml|kml)$/i.test(lower)) return true;
   // Blog / listicle patterns
   if (/\b\d+-(reasons|tips|ways|signs|things)\b/i.test(lower)) return true;
   if (/\bhow-to-\b/i.test(lower)) return true;
@@ -294,7 +360,10 @@ const CATEGORY_RANK: Record<PageGapCategory, number> = {
 export function computePageGapDiff(
   prospectReport: Stage1AuditReport,
   competitors: CompetitorBenchmarkBundle[],
-  options: { country?: string } = {},
+  options: {
+    country?: string;
+    prospectLocation?: { suburb?: string | null; metro?: string | null };
+  } = {},
 ): PageGapDiffResult {
   const locationHints = getLocationHintsForCountry(options.country);
   const prospectBr = prospectReport.modules.browserRecon;
@@ -435,14 +504,29 @@ export function computePageGapDiff(
     }
   }
 
-  clusters.sort((a, b) => {
+  const filteredClusters = clusters.filter((c) => {
+    if (c.domains.size >= 2) return true;
+    const loc = options.prospectLocation;
+    if (!loc?.suburb && !loc?.metro) return true;
+    const combinedText = `${c.topicLabel} ${c.examples.map((e) => e.path.replace(/[-_/]+/g, " ")).join(" ")}`;
+    const mentions = findSaGeoMentions(combinedText);
+    if (mentions.length === 0) return true;
+    const targetSuburb = loc.suburb?.trim().toLowerCase();
+    const targetMetro = loc.metro?.trim().toLowerCase();
+    if (targetSuburb) {
+      return mentions.some((m) => m.suburb.toLowerCase() === targetSuburb);
+    }
+    return mentions.some((m) => m.metro.toLowerCase() === targetMetro);
+  });
+
+  filteredClusters.sort((a, b) => {
     const countDiff = b.domains.size - a.domains.size;
     if (countDiff !== 0) return countDiff;
     if (a.appearsInNav !== b.appearsInNav) return a.appearsInNav ? -1 : 1;
     return CATEGORY_RANK[b.category] - CATEGORY_RANK[a.category];
   });
 
-  const gaps: PageGapItem[] = clusters.slice(0, 8).map((c) => ({
+  const gaps: PageGapItem[] = filteredClusters.slice(0, 8).map((c) => ({
     topicLabel: c.topicLabel,
     category: c.category,
     priority: c.domains.size >= 2 || (c.appearsInNav && c.category !== "content") ? "high" : "medium",

@@ -666,6 +666,12 @@ export async function swapCompetitorAndRecompile(
 
     const updatedPageGap = computePageGapDiff(report.stage1, existingCompetitors, {
       country: report.stage2?.query?.country,
+      prospectLocation: report.stage1.locationResolution
+        ? {
+            suburb: report.stage1.locationResolution.suburb ?? null,
+            metro: report.stage1.locationResolution.metro ?? null,
+          }
+        : undefined,
     });
 
     // Refresh Competitor #1 screenshots if slot #0 changed or was replaced
@@ -1363,6 +1369,12 @@ export async function runFullAudit(
 
     const pageGapDiff = computePageGapDiff(stage1, benchmark.bundles, {
       country: queryInfo.country,
+      prospectLocation: locationResolution
+        ? {
+            suburb: locationResolution.suburb ?? null,
+            metro: locationResolution.metro ?? null,
+          }
+        : undefined,
     });
 
     const v3HealthScore = computeV3HealthScore({

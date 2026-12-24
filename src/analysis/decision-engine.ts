@@ -71,15 +71,21 @@ export function detectStrategicArchetype(input: DecisionEngineInput): StrategicA
 
   const weakCta = cro ? !cro.hasAboveFoldCtaMobile || !cro.hasAboveFoldCtaDesktop : false;
   const hasPaidPixels = (ads?.adPixels.length ?? 0) > 0;
-  const slowMobile = (psiMob !== null && psiMob < 60) || (mobLcpSec !== null && mobLcpSec >= 4.0);
+  const isFastSite =
+    (psiMob !== null && psiMob >= 80) || (mobLcpSec !== null && mobLcpSec <= 2.5);
+  const slowMobile =
+    !isFastSite && ((psiMob !== null && psiMob < 60) || (mobLcpSec !== null && mobLcpSec >= 4.0));
 
   if (hasPaidPixels && (ads?.adSpendLeakWarning || slowMobile || weakCta || (br?.h1Count ?? 1) === 0)) {
     return {
       id: "paying_for_clicks_leaky_site",
       label: "Paying for Clicks on a Leaky Site",
-      summary:
-        "Active ad tracking pixels show you are investing in traffic, but slow mobile load times or missing above-the-fold conversion paths are leaking potential leads before they enquire.",
-      primaryBottleneck: "Landing page speed & above-the-fold conversion friction",
+      summary: isFastSite
+        ? "Active ad tracking pixels show you are investing in traffic, but missing above-the-fold conversion paths or weak page structure are leaking potential leads before they enquire."
+        : "Active ad tracking pixels show you are investing in traffic, but slow mobile load times or missing above-the-fold conversion paths are leaking potential leads before they enquire.",
+      primaryBottleneck: isFastSite
+        ? "Above-the-fold conversion friction & page structure"
+        : "Landing page speed & above-the-fold conversion friction",
     };
   }
 
@@ -108,10 +114,13 @@ export function detectStrategicArchetype(input: DecisionEngineInput): StrategicA
   if (slowMobile || (unranked && gapsCount >= 3)) {
     return {
       id: "outpaced_by_faster_rivals",
-      label: "Outpaced by Faster, More Active Rivals",
-      summary:
-        "Slow mobile load times or missing service pages are allowing faster, more active local competitors to capture top Google positions and buyer enquiries.",
-      primaryBottleneck: "Mobile speed & missing high-intent service pages",
+      label: isFastSite ? "Outpaced in Local Search Coverage" : "Outpaced by Faster, More Active Rivals",
+      summary: isFastSite
+        ? "Missing commercial service pages and local search signals are allowing active competitors to capture top Google positions and buyer enquiries."
+        : "Slow mobile load times or missing service pages are allowing faster, more active local competitors to capture top Google positions and buyer enquiries.",
+      primaryBottleneck: isFastSite
+        ? "Local search visibility & missing high-intent service pages"
+        : "Mobile speed & missing high-intent service pages",
     };
   }
 
@@ -139,13 +148,16 @@ export function detectStrategicArchetype(input: DecisionEngineInput): StrategicA
     };
   }
 
-  if (hasTier1Leak || (psiMob !== null && psiMob < 65) || (stagnantWayback && unranked)) {
+  if (hasTier1Leak || (!isFastSite && psiMob !== null && psiMob < 65) || (stagnantWayback && unranked)) {
     return {
       id: "outpaced_by_faster_rivals",
-      label: "Outpaced by Faster, More Active Rivals",
-      summary:
-        "Slow mobile performance or limited service-page coverage are allowing faster local competitors to capture top Google positions and buyer enquiries.",
-      primaryBottleneck: "Mobile speed & local search visibility",
+      label: isFastSite ? "Outpaced in Local Search Coverage" : "Outpaced by Faster, More Active Rivals",
+      summary: isFastSite
+        ? "Limited service-page coverage and conversion gaps are allowing active local competitors to capture top Google positions and buyer enquiries."
+        : "Slow mobile performance or limited service-page coverage are allowing faster local competitors to capture top Google positions and buyer enquiries.",
+      primaryBottleneck: isFastSite
+        ? "Local search visibility & conversion friction"
+        : "Mobile speed & local search visibility",
     };
   }
 

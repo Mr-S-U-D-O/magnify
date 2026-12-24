@@ -60,6 +60,12 @@ const GLOBAL_BLOCKLIST: Record<string, string> = {
   "bebee.com": "Job/networking platform",
   "google.com": "Search engine",
   "google.co.za": "Search engine",
+  "g.co": "Google shortlink / Knowledge Graph",
+  "goo.gl": "Google shortlink",
+  "maps.app.goo.gl": "Google Maps shortlink",
+  "business.site": "Google Business Profile site",
+  "linktr.ee": "Link aggregator",
+  "about.me": "Profile aggregator",
   "bing.com": "Search engine",
 };
 
@@ -119,6 +125,12 @@ const ZA_BLOCKLIST: Record<string, string> = {
   "junkmail.co.za": "SA classifieds",
   "bidorbuy.co.za": "SA marketplace",
   "bobshop.co.za": "SA marketplace",
+  "fnbdirectory.co.za": "SA business directory",
+  "fixfindersa.co.za": "SA trades lead marketplace",
+  "electricianfinder.co.za": "SA trades lead marketplace",
+  "tradepages.co.za": "SA business directory",
+  "mycityinfo.co.za": "SA business directory",
+  "yellowpages.net.za": "SA directory",
 };
 
 const US_BLOCKLIST: Record<string, string> = {

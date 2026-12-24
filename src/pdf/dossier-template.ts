@@ -732,24 +732,27 @@ export function renderFullDossierHtml(params: {
         <div class="section-title">Competitor benchmark matrix</div>
         <table class="clean">
           <thead>
-            <tr><th>Domain</th><th>Google</th><th>Mobile speed</th><th>Mobile LCP</th><th>Authority</th><th>Security</th><th>DMARC</th><th>Schema</th></tr>
+            <tr><th>Domain</th><th>Google</th><th>Mobile speed</th><th>Mobile LCP</th>${serp.competitorMatrix.slice(0, 4).some((r) => r.openPageRank.value !== null) ? "<th>Authority</th>" : ""}<th>Security</th><th>DMARC</th><th>Schema</th></tr>
           </thead>
           <tbody>
-            ${serp.competitorMatrix
-              .slice(0, 4)
-              .map(
-                (r) => `<tr style="${r.role === "prospect" ? "background:#EFF6FC;font-weight:500;" : ""}">
+            ${(() => {
+              const dossierCompRows = serp.competitorMatrix.slice(0, 4);
+              const showDossierAuthority = dossierCompRows.some((r) => r.openPageRank.value !== null);
+              return dossierCompRows
+                .map(
+                  (r) => `<tr style="${r.role === "prospect" ? "background:#EFF6FC;font-weight:500;" : ""}">
                   <td>${esc(r.domain)}${r.benchmarkLabel ? ` <span style="font-size:6.8px;color:#64748B;font-weight:400;">(${esc(r.benchmarkLabel)})</span>` : ""}</td>
                   <td>${r.googleRank !== null ? `#${r.googleRank}` : "Unranked"}</td>
                   <td>${esc(r.mobilePerformance.display)}</td>
                   <td>${esc(r.mobileLcp.display)}</td>
-                  <td>${esc(r.openPageRank.display === "0.0" ? "Unindexed" : r.openPageRank.display)}</td>
+                  ${showDossierAuthority ? `<td>${esc(r.openPageRank.display === "0.0" ? "Unindexed" : r.openPageRank.display)}</td>` : ""}
                   <td>${esc(r.securityGrade.display)}</td>
                   <td>${esc(r.dmarcStatus.display)}</td>
                   <td>${esc(r.hasLocalOrOrgSchema.display)}</td>
                 </tr>`,
-              )
-              .join("")}
+                  )
+                  .join("");
+            })()}
           </tbody>
         </table>
       </div>
